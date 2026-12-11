@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { commissionsInput, getCommissions, linksInput, searchLinks } from "../dist/cj.js";
+
+process.env.CJ_PERSONAL_ACCESS_TOKEN = "synthetic-fixture";
+process.env.CJ_PUBLISHER_CID = "101";
+process.env.CJ_WEBSITE_PID = "202";
+
+const record = (id, commission, sale, original = true) => ({
+  commissionId: id, original, pubCommissionAmountUsd: commission, saleAmountUsd: sale,
+});
+const batch = (records, complete = true, cursor = null) => Response.json({
+  data: { publisherCommissions: { count: records.length, records, payloadComplete: complete, maxCommissionId: cursor } },
+});
+const commission = async (args = {}) => getCommissions(commissionsInput.parse(args));
+const links = (args = {}) => searchLinks(linksInput.parse(args));
+const xml = (inner, count = 1) => '<cj-api><links total-matched="' + count +
+  '" records-returned="' + count + '" page-number="1">' + inner + '</links></cj-api>';
+
+test("validates dates before network and accepts the exact 31-day boundary", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => batch([]));
+  const start = "2026-10-01T00:00:00Z";
+  await assert.rejects(commission({ sincePostingDate: start, beforePostingDate: "2026-11-02T00:00:00Z" }), /31 days/);
+  await assert.rejects(commission({ sinceEventDate: start, beforeEventDate: start }), /positive/);
+  await assert.rejects(commission({ sincePostingDate: "2026-02-30T00:00:00Z" }));
+  assert.equal(fetch.mock.callCount(), 0);
+  await commission({ sincePostingDate: start, beforePostingDate: "2026-11-01T00:00:00Z" });
+  await commission({ beforeEventDate: "2026-10-02T00:00:00Z" });
+  assert.match(JSON.parse(fetch.mock.calls[1].arguments[1].body).query, /sinceEventDate: "2026-10-01T00:00:00Z"/);
+});
+
+test("sums large USD strings and negative corrections exactly, passes cursor and selects items on demand", async t => {
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.toString(), "https://commissions.api.cj.com/query");
+    assert.equal(options.headers.get("authorization"), "Bearer synthetic-fixture");
+    const { query } = JSON.parse(options.body);
+    assert.match(query, /forPublishers: \["303"\]/);
+    assert.match(query, /sinceCommissionId: "100"/);
+    assert.match(query, /items \{ sku quantity perItemSaleAmountUsd totalCommissionUsd \}/);
+    return batch([record("101", "9007199254740993.000001", "81.123456"),
+      record("102", "-0.000002", "-81.123456", false)], false, "102");
+  });
+  const result = JSON.parse(await commission({ publisherIds: ["303"], sinceCommissionId: "100", includeItems: true }));
+  assert.equal(result.nextCursorSinceCommissionId, "102");
+  assert.deepEqual(result.batchTotalsUsd, { netPubCommissionUsd: "9007199254740992.999999", netSaleAmountUsd: "0.00" });
+  assert.equal(result.records[1].original, false);
+});
+
+test("rejects partial GraphQL errors, invalid decimals and non-advancing cursors", async t => {
+  const responses = [
+    Response.json({ errors: [{ message: "synthetic-fixture" }], data: {} }),
+    batch([record("101", "0.1234567", null)]),
+    batch([], false, "100"),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  await assert.rejects(commission(), error => /GraphQL/.test(error.message) && !error.message.includes("synthetic-fixture"));
+  await assert.rejects(commission(), /precision/);
+  await assert.rejects(commission({ sinceCommissionId: "100" }), /advancing/);
+});
+
+test("bounds row previews without changing batch totals", async t => {
+  const rows = Array.from({ length: 50 }, (_, index) => ({
+    ...record(String(index + 100), "0.000001", null), advertiserName: "a".repeat(210),
+  }));
+  t.mock.method(globalThis, "fetch", async () => batch(rows));
+  const first = await commission({ recordLimit: 50 });
+  const output = JSON.parse(first);
+  assert.ok(Buffer.byteLength(first) <= 7500);
+  assert.ok(output.nextRowOffset > 0 && output.nextRowOffset < rows.length);
+  assert.equal(output.batchTotalsUsd.netPubCommissionUsd, "0.00005");
+  const next = JSON.parse(await commission({ recordLimit: 50, recordOffset: output.nextRowOffset }));
+  assert.equal(next.records[0].commissionId, rows[output.nextRowOffset].commissionId);
+});
+
+test("normalizes single-link XML, preserves identifiers and embeds, and uses CJ parameter names", async t => {
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.origin + url.pathname, "https://link-search.api.cj.com/v2/link-search");
+    assert.equal(url.searchParams.get("website-id"), "202");
+    assert.equal(url.searchParams.get("advertiser-ids"), "joined");
+    assert.equal(url.searchParams.get("keywords"), "+coffee -grinder");
+    assert.equal(url.searchParams.get("allow-deep-linking"), "true");
+    assert.equal(options.redirect, "error");
+    return new Response(xml('<link><link-id>0007</link-id><coupon-code>0010</coupon-code>' +
+      '<clickURL>https://example.test/path?a=1&amp;b=2</clickURL><link-code-html>' +
+      '<a href="https://example.test/?a=1&amp;b=2">Offer</a></link-code-html></link>'));
+  });
+  const result = JSON.parse(await links({ keywords: "+coffee -grinder", allowDeepLinking: true }));
+  assert.equal(result.totalMatched, 1);
+  assert.equal(result.links[0].linkId, "0007");
+  assert.equal(result.links[0].couponCode, "0010");
+  assert.equal(result.links[0].clickUrl, "https://example.test/path?a=1&b=2");
+  assert.equal(result.links[0].linkCodeHtml, '<a href="https://example.test/?a=1&amp;b=2">Offer</a>');
+});
+
+test("rejects XML declarations and invalid envelopes, preserves empty results and redacts HTTP errors", async t => {
+  const responses = [
+    new Response("<!DOCTYPE cj-api><cj-api/>"),
+    new Response("<unrelated/>"),
+    new Response(xml("", 0)),
+    new Response("synthetic-fixture", { status: 401 }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  await assert.rejects(links(), /prohibited/);
+  await assert.rejects(links(), /unexpected XML/);
+  assert.deepEqual(JSON.parse(await links()).links, []);
+  await assert.rejects(links(), error => /401/.test(error.message) && !error.message.includes("synthetic-fixture"));
+});
