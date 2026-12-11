@@ -130,8 +130,9 @@ async function main([name, ...args]: string[]): Promise<void> {
   let values: Record<string, unknown>;
   try {
     ({ values } = parseArgs({ args, options }));
-  } catch {
-    return usageError("Invalid options. Run cj " + name + " --help.");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Invalid options.";
+    return usageError((reason.endsWith(".") ? reason : reason + ".") + " Run cj " + name + " --help.");
   }
   if (values.help) return help(name, selected);
   const parsed = selected.parse(values);

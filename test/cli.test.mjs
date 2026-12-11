@@ -31,6 +31,41 @@ test("CJ CLI help and version work without credentials", () => {
   assert.match(version.stdout, /^\d+\.\d+\.\d+\n$/);
 });
 
+test("CJ CLI surfaces the exact unknown flag name", () => {
+  const result = cli(["links", "--advertiser-id", "joined"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Unknown option '--advertiser-id'\. Run cj links --help\./);
+});
+
+test("CJ CLI resolves a relative CJ_ENV_FILE against the caller's working directory", async t => {
+  const project = await mkdtemp(join(tmpdir(), "cj-cli-envfile-"));
+  const caller = await mkdtemp(join(tmpdir(), "cj-cli-caller-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  t.after(() => rm(caller, { recursive: true, force: true }));
+  await cp(join(root, "dist"), join(project, "dist"), { recursive: true });
+  await cp(join(root, "package.json"), join(project, "package.json"));
+  await symlink(join(root, "node_modules"), join(project, "node_modules"), "dir");
+  await writeFile(join(caller, "custom.env"), "CJ_PUBLISHER_CID=991\nCJ_PERSONAL_ACCESS_TOKEN=synthetic-envfile\n", { mode: 0o600 });
+  const mock = join(project, "mock.mjs");
+  await writeFile(mock, `
+    globalThis.fetch = async (url, options) => {
+      if (options.headers.get("authorization") !== "Bearer synthetic-envfile" ||
+          !JSON.parse(options.body).query.includes('forPublishers: ["991"]')) {
+        return new Response(null, { status: 400 });
+      }
+      return Response.json({ data: { publisherCommissions: {
+        count: 0, payloadComplete: true, maxCommissionId: null, records: [],
+      } } });
+    };
+  `);
+  const child = spawnSync(process.execPath, ["--import", mock, join(project, "dist/cli.js"), "commissions"], {
+    cwd: caller, env: { PATH: process.env.PATH, CJ_ENV_FILE: "custom.env" }, encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(JSON.parse(child.stdout).count, 0);
+});
+
 test("CJ CLI rejects unknown commands, flags, invalid numbers and conflicting switches", () => {
   for (const args of [
     ["unknown"], ["products", "--unrecognized"],

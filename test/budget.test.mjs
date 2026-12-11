@@ -11,6 +11,6 @@ test("caps Program Terms calls with a local budget before reaching CJ", async t 
   }));
   const terms = () => getProgramTerms(termsInput.parse({}));
   for (let call = 0; call < 30; call++) await terms();
-  await assert.rejects(terms(), /budget exhausted/);
+  await assert.rejects(terms(), error => /budget exhausted/.test(error.message) && error.kind === "rate_limit");
   assert.equal(fetch.mock.callCount(), 30);
 });
