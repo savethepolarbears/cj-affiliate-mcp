@@ -91,6 +91,75 @@ test("update dry-run merges over the fetched property and converts email strings
   assert.deepEqual(preview.mutationInput.tags, [{ name: "deals" }]);
 });
 
+const mockCurrentProperty = (t, property) => t.mock.method(globalThis, "fetch", async () =>
+  Response.json({ data: { promotionalProperty: property } }));
+const baseProperty = overrides => ({
+  id: "555", publisherId: "101", name: "Site", description: "Desc", status: "ACTIVE", isPrimary: false,
+  tags: [{ name: "travel" }],
+  promotionalModels: [
+    { type: "CONTENT_BLOG_MEDIA", description: null, isPrimary: true },
+    { type: "COUPON_DEAL", description: null, isPrimary: false },
+    { type: "INFLUENCER", description: null, isPrimary: false },
+  ],
+  propertyTypeDetails: { type: "WEBSITE", websiteUrl: "https://example.test" },
+  ...overrides,
+});
+
+test("update merges models independently: secondary-only applies, primary-only preserves secondaries", async t => {
+  mockCurrentProperty(t, baseProperty());
+  const secondaryOnly = await updatePromotionalProperty(updatePropertyInput.parse({
+    id: "555", secondaryModels: ["PAY_PER_CALL"], dryRun: true,
+  }));
+  assert.deepEqual(secondaryOnly.mutationInput.promotionalModels, [
+    { type: "CONTENT_BLOG_MEDIA", isPrimary: true }, { type: "PAY_PER_CALL", isPrimary: false },
+  ]);
+  const primaryOnly = await updatePromotionalProperty(updatePropertyInput.parse({
+    id: "555", primaryModel: "INFLUENCER", dryRun: true,
+  }));
+  assert.deepEqual(primaryOnly.mutationInput.promotionalModels, [
+    { type: "INFLUENCER", isPrimary: true }, { type: "COUPON_DEAL", isPrimary: false },
+  ]);
+});
+
+test("update preserves an OTHER primary description and accepts a replacement", async t => {
+  mockCurrentProperty(t, baseProperty({
+    promotionalModels: [
+      { type: "OTHER", description: "hand-picked guides", isPrimary: true },
+      { type: "COUPON_DEAL", description: null, isPrimary: false },
+    ],
+  }));
+  const preserved = await updatePromotionalProperty(updatePropertyInput.parse({ id: "555", dryRun: true }));
+  assert.deepEqual(preserved.mutationInput.promotionalModels[0],
+    { type: "OTHER", isPrimary: true, description: "hand-picked guides" });
+  const replaced = await updatePromotionalProperty(updatePropertyInput.parse({
+    id: "555", primaryModelDescription: "curated picks", dryRun: true,
+  }));
+  assert.equal(replaced.mutationInput.promotionalModels[0].description, "curated picks");
+});
+
+test("update drops empty emailOpenRate instead of coercing it to 0 and skips oversized mailing lists", async t => {
+  mockCurrentProperty(t, baseProperty({
+    promotionalModels: [{ type: "CONTENT_BLOG_MEDIA", description: null, isPrimary: true }],
+    propertyTypeDetails: {
+      type: "EMAIL", emailAddress: "news@example.test",
+      emailMailingListSize: "9999999999", emailOpenRate: "  ",
+    },
+  }));
+  const preview = await updatePromotionalProperty(updatePropertyInput.parse({ id: "555", dryRun: true }));
+  assert.deepEqual(preview.mutationInput.propertyTypeDetails, {
+    type: "EMAIL", emailAddress: "news@example.test",
+  });
+});
+
+test("websiteUrl inputs reject non-HTTP(S) schemes and embedded credentials", () => {
+  assert.throws(() => createPropertyInput.parse({ name: "X", websiteUrl: "javascript:alert(1)" }), /HTTP\(S\) URL/);
+  assert.throws(() => createPropertyInput.parse({ name: "X", websiteUrl: "https://user:pass@example.test/" }), /HTTP\(S\) URL/);
+  assert.throws(() => updatePropertyInput.parse({ id: "555", websiteUrl: "ftp://example.test/" }), /HTTP\(S\) URL/);
+  assert.throws(() => createPropertyInput.parse({
+    name: "X", propertyType: "EMAIL", emailAddress: "a@example.test", emailMailingListSize: 3_000_000_000,
+  }));
+});
+
 test("update rejects websiteUrl overrides on non-website properties and unguarded TERMINATED", async t => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ data: { promotionalProperty: {
     id: "555", publisherId: "101", name: "Social", status: "ACTIVE", isPrimary: false,

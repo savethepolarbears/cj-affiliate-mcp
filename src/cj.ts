@@ -129,6 +129,7 @@ const commissionRecord = z.looseObject({
   advertiserName: z.string().nullish(),
   websiteId: z.string().nullish(),
   websiteName: z.string().nullish(),
+  publisherId: z.string().nullish(),
   clickDate: z.string().nullish(),
   clickReferringURL: z.string().nullish(),
   eventDate: z.string().nullish(),
@@ -475,11 +476,17 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>, op
       netSaleAmountUsd: sumUsd(batch.records.map(record => record.saleAmountUsd)),
       netOrderDiscountUsd: sumUsd(batch.records.map(record => record.orderDiscountUsd)),
     },
-    batchTotalsPubCurrency: {
-      netPubCommissionPubCurrency: sumUsd(batch.records.map(record => record.pubCommissionAmountPubCurrency)),
-      netSaleAmountPubCurrency: sumUsd(batch.records.map(record => record.saleAmountPubCurrency)),
-      netOrderDiscountPubCurrency: sumUsd(batch.records.map(record => record.orderDiscountPubCurrency)),
-    },
+    // Publisher-currency amounts are only summable within one publisher (one settlement
+    // currency); a mixed-publisher batch reports nulls instead of a meaningless sum.
+    batchTotalsPubCurrency: (() => {
+      const publishers = new Set(batch.records.map(record => record.publisherId).filter(Boolean));
+      const mixed = publishers.size > 1;
+      return {
+        netPubCommissionPubCurrency: mixed ? null : sumUsd(batch.records.map(record => record.pubCommissionAmountPubCurrency)),
+        netSaleAmountPubCurrency: mixed ? null : sumUsd(batch.records.map(record => record.saleAmountPubCurrency)),
+        netOrderDiscountPubCurrency: mixed ? null : sumUsd(batch.records.map(record => record.orderDiscountPubCurrency)),
+      };
+    })(),
   }, "records", batch.records, input.recordOffset, input.recordLimit, options?.maxBytes);
 }
 

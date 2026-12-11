@@ -58,7 +58,7 @@ function partitionDateWindows(startMs: number, endMs: number): Array<{ since: st
 }
 
 function normalizeReferringUrl(raw: string | null | undefined, stripQuery: boolean): string {
-  if (!raw) return "(unattributed / no referrer)";
+  if (!raw?.trim()) return "(unattributed / no referrer)";
   if (!stripQuery) return raw;
   try {
     const parsed = new URL(raw);
@@ -79,6 +79,15 @@ function ratioPct(numeratorMicros: bigint, denominatorMicros: bigint): string | 
   return sign + String(bps / 100n) + "." + String(bps % 100n).padStart(2, "0");
 }
 
+/** BigInt division rounded half-up (magnitude) instead of toward zero. */
+function divRoundHalfUp(numerator: bigint, denominator: bigint): bigint {
+  const quotient = numerator / denominator;
+  const remainder = numerator % denominator;
+  const absRemainder = remainder < 0n ? -remainder : remainder;
+  if (absRemainder * 2n >= denominator) return quotient + (numerator < 0n ? -1n : 1n);
+  return quotient;
+}
+
 function medianHours(values: number[]): number | null {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -94,6 +103,7 @@ type GroupAccumulator = {
   adjustmentCount: number;
   crossDeviceCount: number;
   orderIds: Set<string>;
+  publishers: Set<string>;
   grossOrigMicros: bigint;
   adjustmentsMicros: bigint;
   netCommMicros: bigint;
@@ -117,7 +127,7 @@ function resolveGroupKey(
     case "advertiser":
       return { key: rec.advertiserId ?? "(unknown)", label: rec.advertiserName ?? rec.advertiserId ?? "(unknown)" };
     case "website":
-      return { key: rec.websiteId ?? "(unassigned)", label: rec.websiteName ?? "(unassigned PID)" };
+      return { key: rec.websiteId ?? "(unassigned)", label: rec.websiteName ?? rec.websiteId ?? "(unassigned PID)" };
     case "referringUrl": {
       const normalized = normalizeReferringUrl(rec.clickReferringURL, stripQuery);
       return { key: normalized, label: normalized };
@@ -149,13 +159,16 @@ export async function analyzeEarnings(
   input: z.infer<typeof earningsReportInput>,
   options?: OutputOptions,
 ): Promise<Record<string, unknown>> {
-  const endMs = input.beforeDate ? Date.parse(input.beforeDate) : Date.now();
+  // Floor to whole seconds: window timestamps are rendered without milliseconds, so a
+  // fractional Date.now() could otherwise produce an empty final chunk on 31-day boundaries.
+  const endMs = input.beforeDate ? Date.parse(input.beforeDate) : Math.floor(Date.now() / 1000) * 1000;
   const startMs = input.sinceDate ? Date.parse(input.sinceDate) : endMs - 30 * DAY_MS;
   const windows = partitionDateWindows(startMs, endMs);
 
   const groups = new Map<string, GroupAccumulator>();
-  const correctionReasons: Record<string, { count: number; commissionMicros: bigint }> = {};
+  const correctionReasons = new Map<string, { count: number; commissionMicros: bigint }>();
   const seenCommissions = new Set<string>();
+  const seenPublishers = new Set<string>();
 
   let apiCallsUsed = 0;
   let truncatedByMaxBatches = false;
@@ -201,6 +214,7 @@ export async function analyzeEarnings(
         if (seenCommissions.has(rec.commissionId)) continue;
         seenCommissions.add(rec.commissionId);
         totalRecordsAggregated++;
+        if (rec.publisherId) seenPublishers.add(rec.publisherId);
 
         const commMicros = moneyToMicros(rec.pubCommissionAmountUsd);
         const saleMicros = moneyToMicros(rec.saleAmountUsd);
@@ -213,13 +227,17 @@ export async function analyzeEarnings(
         else {
           totalAdjustmentsMicros += commMicros;
           const reason = rec.correctionReason ?? "UNSPECIFIED";
-          const entry = (correctionReasons[reason] ??= { count: 0, commissionMicros: 0n });
+          let entry = correctionReasons.get(reason);
+          if (!entry) {
+            entry = { count: 0, commissionMicros: 0n };
+            correctionReasons.set(reason, entry);
+          }
           entry.count++;
           entry.commissionMicros += commMicros;
         }
 
         const status = rec.actionStatus as keyof typeof pipelineMicros;
-        if (status in pipelineMicros) pipelineMicros[status] += commMicros;
+        if (Object.hasOwn(pipelineMicros, status)) pipelineMicros[status] += commMicros;
 
         const axisTimestamp = input.dateAxis === "event" ? rec.eventDate
           : input.dateAxis === "locking" ? rec.lockingDate : rec.postingDate;
@@ -229,7 +247,7 @@ export async function analyzeEarnings(
         if (!acc) {
           acc = {
             key, label, originalCount: 0, adjustmentCount: 0, crossDeviceCount: 0,
-            orderIds: new Set<string>(),
+            orderIds: new Set<string>(), publishers: new Set<string>(),
             grossOrigMicros: 0n, adjustmentsMicros: 0n, netCommMicros: 0n,
             netSaleMicros: 0n, netCommPubMicros: 0n,
             statusMicros: { new: 0n, extended: 0n, locked: 0n, closed: 0n },
@@ -240,15 +258,18 @@ export async function analyzeEarnings(
 
         if (rec.original) acc.originalCount++;
         else acc.adjustmentCount++;
-        if (rec.isCrossDevice) acc.crossDeviceCount++;
+        // Numerator must match the originalCount denominator: adjustments for a reversed
+        // cross-device order would otherwise inflate the share past 100%.
+        if (rec.original && rec.isCrossDevice) acc.crossDeviceCount++;
         if (rec.orderId) acc.orderIds.add(String(rec.orderId));
+        if (rec.publisherId) acc.publishers.add(rec.publisherId);
 
         acc.netCommMicros += commMicros;
         acc.netSaleMicros += saleMicros;
         acc.netCommPubMicros += pubCurMicros;
         if (rec.original) acc.grossOrigMicros += commMicros;
         else acc.adjustmentsMicros += commMicros;
-        if (status in acc.statusMicros) acc.statusMicros[status] += commMicros;
+        if (Object.hasOwn(acc.statusMicros, status)) acc.statusMicros[status] += commMicros;
 
         // Click-to-conversion lag, only on original events with a valid clickDate.
         if (rec.original && rec.clickDate && rec.eventDate) {
@@ -281,8 +302,10 @@ export async function analyzeEarnings(
     adjustmentsCommissionUsd: microsToMoney(g.adjustmentsMicros),
     netCommissionUsd: microsToMoney(g.netCommMicros),
     netSaleAmountUsd: microsToMoney(g.netSaleMicros),
-    netCommissionPubCurrency: microsToMoney(g.netCommPubMicros),
-    averageOrderSaleUsd: g.originalCount > 0 ? microsToMoney(g.netSaleMicros / BigInt(g.originalCount)) : null,
+    // Publisher-currency amounts are only summable within one publisher (one settlement
+    // currency); mixed-publisher groups report null instead of a meaningless sum.
+    netCommissionPubCurrency: g.publishers.size <= 1 ? microsToMoney(g.netCommPubMicros) : null,
+    averageOrderSaleUsd: g.originalCount > 0 ? microsToMoney(divRoundHalfUp(g.netSaleMicros, BigInt(g.originalCount))) : null,
     effectiveCommissionRatePct: ratioPct(g.netCommMicros, g.netSaleMicros),
     reversalRatePct: ratioPct(-g.adjustmentsMicros, g.grossOrigMicros),
     crossDeviceSharePct: g.originalCount > 0
@@ -314,7 +337,6 @@ export async function analyzeEarnings(
       adjustmentsCommissionUsd: microsToMoney(totalAdjustmentsMicros),
       netCommissionUsd: microsToMoney(totalNetCommMicros),
       netSaleAmountUsd: microsToMoney(totalNetSaleMicros),
-      netCommissionPubCurrency: microsToMoney(totalNetCommPubMicros),
       effectiveCommissionRatePct: ratioPct(totalNetCommMicros, totalNetSaleMicros),
       reversalRatePct: ratioPct(-totalAdjustmentsMicros, totalGrossOrigMicros),
       payoutPipelineUsd: {
@@ -324,8 +346,12 @@ export async function analyzeEarnings(
         closedPaidUsd: microsToMoney(pipelineMicros.closed),
       },
     },
+    // Publisher currency is not necessarily USD, and amounts are only summable within a
+    // single publisher/settlement currency; mixed-publisher reports get null here.
+    summaryTotalsPubCurrency: seenPublishers.size <= 1
+      ? { netCommissionPubCurrency: microsToMoney(totalNetCommPubMicros) } : null,
     correctionReasonsBreakdown: Object.fromEntries(
-      Object.entries(correctionReasons).map(([reason, info]) => [
+      [...correctionReasons.entries()].map(([reason, info]) => [
         reason, { count: info.count, adjustmentsCommissionUsd: microsToMoney(info.commissionMicros) },
       ]),
     ),
@@ -349,10 +375,11 @@ const itemListResponse = z.object({
     itemList: z.object({
       id: z.string(),
       name: z.string().nullish(),
+      // CJ's ItemList.items is a nullable ItemPage; empty lists may return items: null.
       items: z.object({
         nextPage: z.string().nullish(),
         records: z.array(z.object({ sku: z.string(), name: z.string().nullish() })).max(200),
-      }),
+      }).nullish(),
     }).nullable(),
   }),
 });
@@ -375,15 +402,16 @@ export async function getItemList(
   if (!parsed.success) fail("CJ returned an invalid Item List payload.");
   const list = parsed.data.data.itemList;
   if (!list) fail("CJ Item List not found or not accessible for this publisher.", "validation");
-  if (list.items.nextPage && list.items.nextPage === input.pageToken) {
+  const items = list.items ?? { nextPage: null, records: [] };
+  if (items.nextPage && items.nextPage === input.pageToken) {
     fail("CJ returned a non-advancing Item List page token.");
   }
   return formatRows({
     itemListId: list.id,
     itemListName: list.name ?? null,
-    count: list.items.records.length,
-    nextPageToken: list.items.nextPage ?? null,
-  }, "items", list.items.records, input.recordOffset, list.items.records.length, options?.maxBytes);
+    count: items.records.length,
+    nextPageToken: items.nextPage ?? null,
+  }, "items", items.records, input.recordOffset, items.records.length, options?.maxBytes);
 }
 
 // ---------------------------------------------------------------------------
@@ -392,29 +420,51 @@ export async function getItemList(
 
 export const deepLinkInput = z.object({
   advertiserId: cjId.describe("Joined CJ advertiser CID."),
-  destinationUrl: z.url().max(2048).refine(u => u.startsWith("https://") || u.startsWith("http://"), {
-    message: "destinationUrl must be an HTTP(S) URL.",
+  destinationUrl: z.url().max(2048).refine(u => {
+    try {
+      const parsed = new URL(u);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+    } catch {
+      return false;
+    }
+  }, {
+    message: "destinationUrl must be an HTTP(S) URL without embedded credentials.",
   }).describe("Target product, category, or landing page URL on the advertiser's website."),
   websiteId: cjId.optional().describe("Promotional property PID (defaults to CJ_WEBSITE_PID)."),
   sid: sidInput,
 });
 
+function hostCore(hostname: string): string {
+  return hostname.toLowerCase().replace(/^www\./, "");
+}
+
+function isIpLiteral(hostname: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) || hostname.includes(":");
+}
+
 /**
- * Registrable domain tail with a small multi-part public-suffix heuristic:
- * example.co.uk -> example.co.uk (not co.uk, which would match any .co.uk host).
+ * Domain match without a public-suffix list: the target must be the merchant host or a
+ * subdomain relation in either direction (shop.example.co.uk ↔ example.co.uk). This cannot
+ * be bypassed by unlisted multi-part suffixes (evil.me.uk vs merchant.me.uk share no suffix
+ * relation) and IP literals only match themselves exactly.
  */
-function registrableTail(hostname: string): string {
-  const parts = hostname.toLowerCase().replace(/^www\./, "").split(".").filter(Boolean);
-  if (parts.length <= 2) return parts.join(".");
-  const multiPart = new Set(["co", "com", "org", "net", "ac", "gov", "edu"]);
-  if (parts[parts.length - 1]!.length === 2 && multiPart.has(parts[parts.length - 2]!)) {
-    return parts.slice(-3).join(".");
-  }
-  return parts.slice(-2).join(".");
+function domainMatches(merchantHost: string, targetHost: string): boolean {
+  const merchant = hostCore(merchantHost);
+  const target = hostCore(targetHost);
+  if (isIpLiteral(merchant) || isIpLiteral(target)) return merchant === target;
+  return target === merchant || target.endsWith("." + merchant) || merchant.endsWith("." + target);
+}
+
+function isJoinedLink(item: Record<string, unknown>): boolean {
+  const status = typeof item.relationshipStatus === "string" ? item.relationshipStatus.toLowerCase() : "";
+  // Absent status (some Link Search responses omit it) is tolerated; an explicit
+  // non-joined status is not eligible for attributed deep links.
+  return status === "" || status === "joined";
 }
 
 export async function buildDeepLink(input: z.infer<typeof deepLinkInput>): Promise<Record<string, unknown>> {
   const pid = requiredId(input.websiteId ?? process.env.CJ_WEBSITE_PID?.trim(), "CJ_WEBSITE_PID");
+  // sid is applied exactly once below; do not also pass it into searchLinks.
   const linkPage = await searchLinks(linksInput.parse({
     websiteId: pid,
     advertiserIds: input.advertiserId,
@@ -422,33 +472,53 @@ export async function buildDeepLink(input: z.infer<typeof deepLinkInput>): Promi
     pageNumber: 1,
     recordsPerPage: 25,
     recordOffset: 0,
-    sid: input.sid,
   }), { maxBytes: Infinity });
 
+  let target: URL;
+  try {
+    target = new URL(input.destinationUrl);
+  } catch {
+    fail("destinationUrl must be an HTTP(S) URL without embedded credentials.", "validation");
+  }
+  if ((target.protocol !== "http:" && target.protocol !== "https:") || target.username || target.password) {
+    fail("destinationUrl must be an HTTP(S) URL without embedded credentials.", "validation");
+  }
+  const targetHost = target.hostname;
+
   const candidates = Array.isArray(linkPage.links) ? (linkPage.links as Array<Record<string, unknown>>) : [];
-  const base = candidates.find(item =>
+  const eligible = candidates.filter(item =>
     typeof item.clickUrl === "string" && typeof item.destinationUrl === "string" &&
-    String(item.allowDeepLinking).toLowerCase() === "true");
-  if (!base || typeof base.clickUrl !== "string" || typeof base.destinationUrl !== "string") {
+    String(item.allowDeepLinking).toLowerCase() === "true" && isJoinedLink(item));
+  if (!eligible.length) {
     fail("No active deep-link-enabled tracking link found for advertiser " + input.advertiserId + " on PID " + pid + ".", "validation");
   }
 
-  let merchantHost: string;
-  let targetHost: string;
-  try {
-    merchantHost = new URL(base.destinationUrl).hostname;
-    targetHost = new URL(input.destinationUrl).hostname;
-  } catch {
-    fail("CJ returned an unparseable advertiser destination URL.", "validation");
-  }
-  if (registrableTail(merchantHost) !== registrableTail(targetHost)) {
-    fail("Target host (" + targetHost + ") does not match the advertiser's registered domain (" + merchantHost + ").", "validation");
+  // An advertiser may expose links on several domains (e.g. .com and .co.uk); match the
+  // target against every eligible candidate instead of only the first one returned.
+  const hostOf = (value: unknown): string | null => {
+    try {
+      return new URL(String(value)).hostname;
+    } catch {
+      return null;
+    }
+  };
+  const base = eligible.find(item => {
+    const merchantHost = hostOf(item.destinationUrl);
+    return merchantHost !== null && domainMatches(merchantHost, targetHost);
+  });
+  if (!base || typeof base.clickUrl !== "string" || typeof base.destinationUrl !== "string") {
+    fail("Target host (" + targetHost + ") does not match any deep-link-enabled destination domain for advertiser " + input.advertiserId + ".", "validation");
   }
 
   // The corroborated CJ deep-link form appends ?url=<destination> to a verified advertiser
   // clickUrl. (The /links/<pid>/type/dlg/ generator format is not documented in CJ's official
   // API references, so it is intentionally not generated here.)
-  const built = new URL(withSid(base.clickUrl, input.sid)!);
+  let built: URL;
+  try {
+    built = new URL(withSid(base.clickUrl, input.sid)!);
+  } catch {
+    fail("CJ returned an unparseable tracking click URL.");
+  }
   built.searchParams.set("url", input.destinationUrl);
 
   return {

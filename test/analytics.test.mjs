@@ -129,6 +129,130 @@ test("buildDeepLink rejects cross-domain and multi-part-suffix lookalike destina
     /does not match/);
 });
 
+test("cross-device share counts originals only, so a reversed cross-device order stays at 100%", async t => {
+  t.mock.method(globalThis, "fetch", async () => commissionBatch([
+    rec({ commissionId: "1", isCrossDevice: true }),
+    rec({ commissionId: "2", original: false, isCrossDevice: true, pubCommissionAmountUsd: "-10.00", saleAmountUsd: "-100.00" }),
+  ]));
+  const report = await analyzeEarnings(earningsReportInput.parse({
+    publisherIds: ["101"], sinceDate: "2026-10-01T00:00:00Z", beforeDate: "2026-10-10T00:00:00Z", groupBy: "advertiser",
+  }));
+  assert.equal(report.groups[0].crossDeviceSharePct, "100.00");
+});
+
+test("analyzeEarnings floors a fractional Date.now() default end to whole seconds", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-01T00:00:00.500Z"));
+  t.mock.method(globalThis, "fetch", async () => commissionBatch([]));
+  const report = await analyzeEarnings(earningsReportInput.parse({
+    publisherIds: ["101"], sinceDate: "2026-10-01T00:00:00Z",
+  }));
+  assert.equal(report.window.chunksPlanned, 1);
+  assert.equal(report.window.beforeDate, "2026-11-01T00:00:00Z");
+});
+
+test("averageOrderSaleUsd rounds half-up at micro precision", async t => {
+  t.mock.method(globalThis, "fetch", async () => commissionBatch([
+    rec({ commissionId: "1", saleAmountUsd: "5.000001" }),
+    rec({ commissionId: "2", saleAmountUsd: "5.000000" }),
+  ]));
+  const report = await analyzeEarnings(earningsReportInput.parse({
+    publisherIds: ["101"], sinceDate: "2026-10-01T00:00:00Z", beforeDate: "2026-10-10T00:00:00Z", groupBy: "advertiser",
+  }));
+  assert.equal(report.groups[0].averageOrderSaleUsd, "5.000001");
+});
+
+test("publisher-currency totals move out of summaryTotalsUsd and null out for mixed publishers", async t => {
+  t.mock.method(globalThis, "fetch", async () => commissionBatch([
+    rec({ commissionId: "1", publisherId: "101" }),
+  ]));
+  const single = await analyzeEarnings(earningsReportInput.parse({
+    publisherIds: ["101"], sinceDate: "2026-10-01T00:00:00Z", beforeDate: "2026-10-10T00:00:00Z",
+  }));
+  assert.equal("netCommissionPubCurrency" in single.summaryTotalsUsd, false);
+  assert.equal(single.summaryTotalsPubCurrency.netCommissionPubCurrency, "9.00");
+
+  t.mock.method(globalThis, "fetch", async () => commissionBatch([
+    rec({ commissionId: "1", publisherId: "101" }),
+    rec({ commissionId: "2", publisherId: "102" }),
+  ]));
+  const mixed = await analyzeEarnings(earningsReportInput.parse({
+    publisherIds: ["101", "102"], sinceDate: "2026-10-01T00:00:00Z", beforeDate: "2026-10-10T00:00:00Z", groupBy: "advertiser",
+  }));
+  assert.equal(mixed.summaryTotalsPubCurrency, null);
+  assert.equal(mixed.groups[0].netCommissionPubCurrency, null);
+  assert.equal(mixed.groups[0].netCommissionUsd, "20.00");
+});
+
+test("groupBy website falls back to the PID when websiteName is null", async t => {
+  t.mock.method(globalThis, "fetch", async () => commissionBatch([
+    rec({ websiteId: "202", websiteName: null }),
+  ]));
+  const report = await analyzeEarnings(earningsReportInput.parse({
+    publisherIds: ["101"], sinceDate: "2026-10-01T00:00:00Z", beforeDate: "2026-10-10T00:00:00Z", groupBy: "website",
+  }));
+  assert.equal(report.groups[0].label, "202");
+});
+
+test("getItemList tolerates a null items page on empty lists", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    data: { itemList: { id: "61273", name: "Venlo-NL", items: null } },
+  }));
+  const page = await getItemList(itemListInput.parse({ itemListId: "61273" }));
+  assert.equal(page.count, 0);
+  assert.deepEqual(page.items, []);
+  assert.equal(page.nextPageToken, null);
+});
+
+test("buildDeepLink rejects unlisted ccSLD lookalikes and IP-literal collisions", async t => {
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(deepLinkRow("https://merchant.me.uk/", "https://www.tkqlhce.com/click-202-999")));
+  await assert.rejects(
+    buildDeepLink(deepLinkInput.parse({ advertiserId: "555", destinationUrl: "https://evil.me.uk/item" })),
+    /does not match/);
+  const ok = await buildDeepLink(deepLinkInput.parse({
+    advertiserId: "555", destinationUrl: "https://shop.merchant.me.uk/item",
+  }));
+  assert.ok(ok.deepLinkUrl.includes("merchant.me.uk"));
+
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(deepLinkRow("https://192.168.1.1/", "https://www.tkqlhce.com/click-202-999")));
+  await assert.rejects(
+    buildDeepLink(deepLinkInput.parse({ advertiserId: "555", destinationUrl: "https://10.0.1.1/item" })),
+    /does not match/);
+});
+
+test("buildDeepLink matches across all candidates for multi-domain advertisers", async t => {
+  const twoLinks = linkXml(
+    "<link><link-id>111</link-id><advertiser-id>555</advertiser-id><relationship-status>joined</relationship-status>" +
+    "<allow-deep-linking>true</allow-deep-linking><destination>https://merchant.co.uk/</destination>" +
+    "<clickUrl>https://www.tkqlhce.com/click-202-111</clickUrl></link>" +
+    "<link><link-id>222</link-id><advertiser-id>555</advertiser-id><relationship-status>joined</relationship-status>" +
+    "<allow-deep-linking>true</allow-deep-linking><destination>https://merchant.com/</destination>" +
+    "<clickUrl>https://www.tkqlhce.com/click-202-222</clickUrl></link>");
+  t.mock.method(globalThis, "fetch", async () => new Response(twoLinks.replace('total-matched="1" records-returned="1"', 'total-matched="2" records-returned="2"')));
+  const built = await buildDeepLink(deepLinkInput.parse({
+    advertiserId: "555", destinationUrl: "https://merchant.com/item",
+  }));
+  assert.equal(built.baseLinkId, "222");
+});
+
+test("buildDeepLink rejects notjoined links, userinfo destinations, and malformed clickUrls", async t => {
+  assert.throws(() => deepLinkInput.parse({
+    advertiserId: "555", destinationUrl: "https://evil.com@merchant.com/item",
+  }), /embedded credentials/);
+  t.mock.method(globalThis, "fetch", async () => new Response(linkXml(
+    "<link><link-id>999</link-id><advertiser-id>555</advertiser-id><relationship-status>notjoined</relationship-status>" +
+    "<allow-deep-linking>true</allow-deep-linking><destination>https://merchant.com/</destination>" +
+    "<clickUrl>https://www.tkqlhce.com/click-202-999</clickUrl></link>")));
+  await assert.rejects(
+    buildDeepLink(deepLinkInput.parse({ advertiserId: "555", destinationUrl: "https://merchant.com/x" })),
+    /No active deep-link-enabled/);
+  t.mock.method(globalThis, "fetch", async () => new Response(deepLinkRow("https://merchant.com/", "not a url")));
+  await assert.rejects(
+    buildDeepLink(deepLinkInput.parse({ advertiserId: "555", destinationUrl: "https://merchant.com/x" })),
+    error => error.kind === "upstream" && /unparseable tracking/.test(error.message));
+});
+
 test("buildDeepLink rejects advertisers without a deep-link-enabled link", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response(linkXml(
     "<link><link-id>999</link-id><allow-deep-linking>false</allow-deep-linking>" +

@@ -39,7 +39,7 @@ const commissionsOutput = z.looseObject({
     netPubCommissionUsd: z.string(), netSaleAmountUsd: z.string(),
     netOrderDiscountUsd: z.string().optional(),
   }).optional(),
-  batchTotalsPubCurrency: z.record(z.string(), z.string()).optional(),
+  batchTotalsPubCurrency: z.record(z.string(), z.string().nullish()).optional(),
 });
 const linksOutput = z.looseObject({
   ...paginationShape, links: rows,
@@ -95,6 +95,9 @@ const reportOutput = z.looseObject({
   totalGroupsMatched: z.number().optional(),
   totalRecordsAggregated: z.number().optional(),
   summaryTotalsUsd: z.record(z.string(), z.unknown()).optional(),
+  summaryTotalsPubCurrency: z.looseObject({
+    netCommissionPubCurrency: z.string().nullish(),
+  }).nullish(),
   correctionReasonsBreakdown: z.record(z.string(), z.unknown()).optional(),
 });
 const itemListOutput = z.looseObject({
@@ -219,7 +222,7 @@ function buildServer() {
 
   server.registerTool("cj_build_deep_link", {
     title: "Build verified CJ deep link",
-    description: "Verify deep-link eligibility and merchant-domain match for a joined advertiser, then build an attributed CJ tracking deep link (?url=) with optional sid.",
+    description: "Verify deep-link eligibility and merchant-domain match for a joined advertiser, then build an attributed CJ tracking deep link (?url=) with optional sid." + untrusted,
     inputSchema: deepLinkInput,
     outputSchema: deepLinkOutput,
     annotations,

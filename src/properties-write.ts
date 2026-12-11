@@ -31,16 +31,26 @@ const socialPlatforms = [
 
 const tagString = z.string().trim().min(1).max(128);
 
+/** HTTP(S) property URLs only, without embedded credentials. */
+const httpUrl = z.url().max(500).refine(u => {
+  try {
+    const parsed = new URL(u);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}, { message: "Expected an HTTP(S) URL without embedded credentials." });
+
 export const createPropertyInput = z.object({
   publisherId: cjId.optional().describe("Publisher CID (defaults to CJ_PUBLISHER_CID)."),
   name: z.string().trim().min(1).max(500).describe("Advertiser-visible promotional property name."),
   description: z.string().trim().min(1).max(2000).optional().describe("Advertiser-facing property description."),
   propertyType: z.enum(creatablePropertyTypes).default("WEBSITE"),
-  websiteUrl: z.url().max(500).optional().describe("Required when propertyType=WEBSITE or SERVICES_AND_TOOLS."),
+  websiteUrl: httpUrl.optional().describe("Required when propertyType=WEBSITE or SERVICES_AND_TOOLS."),
   socialMediaPlatform: z.enum(socialPlatforms).optional().describe("Required when propertyType=SOCIAL_MEDIA."),
   socialMediaHandle: z.string().trim().min(1).max(500).optional().describe("Handle or profile URL when propertyType=SOCIAL_MEDIA."),
   emailAddress: z.email().max(200).optional().describe("Send-from address when propertyType=EMAIL."),
-  emailMailingListSize: z.number().int().nonnegative().optional(),
+  emailMailingListSize: z.number().int().nonnegative().max(2_147_483_647).optional(),
   emailOpenRate: z.number().min(0).max(100).optional(),
   typeDescription: z.string().trim().min(1).max(1000).optional()
     .describe("Description for PAID_SEARCH_ENGINE, PAID_DISPLAY_ADS, or OTHER propertyType."),
@@ -61,10 +71,12 @@ export const updatePropertyInput = z.object({
   publisherId: cjId.optional().describe("Publisher CID (defaults to CJ_PUBLISHER_CID)."),
   name: z.string().trim().min(1).max(500).optional(),
   description: z.string().trim().max(2000).optional(),
-  websiteUrl: z.url().max(500).optional().describe("WEBSITE and SERVICES_AND_TOOLS properties only."),
+  websiteUrl: httpUrl.optional().describe("WEBSITE and SERVICES_AND_TOOLS properties only."),
   socialMediaPlatform: z.enum(socialPlatforms).optional().describe("SOCIAL_MEDIA properties only."),
   socialMediaHandle: z.string().trim().min(1).max(500).optional().describe("SOCIAL_MEDIA properties only."),
   primaryModel: z.enum(promotionalModelTypes).optional(),
+  primaryModelDescription: z.string().trim().min(1).max(1000).optional()
+    .describe("Description when the resulting primary model is OTHER; preserved from the current property when omitted."),
   secondaryModels: z.array(z.enum(promotionalModelTypes)).max(9).optional(),
   tags: z.array(tagString).max(25).optional().describe("Replaces the property's tag list when supplied."),
   status: z.enum(["ACTIVE", "ARCHIVED", "TERMINATED"]).optional(),
@@ -172,11 +184,16 @@ function toInputDetails(details: Record<string, unknown>): Record<string, unknow
   for (const [key, value] of Object.entries(details)) {
     if (value === null || value === undefined) continue;
     if (key === "emailMailingListSize" && typeof value === "string") {
-      if (/^\d+$/.test(value.trim())) out[key] = Number(value.trim());
+      const trimmed = value.trim();
+      // Empty strings must not become 0 (Number("") === 0); values above GraphQL Int32
+      // max cannot round-trip through the mutation input, so they are dropped.
+      if (/^\d+$/.test(trimmed) && Number(trimmed) <= 2_147_483_647) out[key] = Number(trimmed);
       continue;
     }
     if (key === "emailOpenRate" && typeof value === "string") {
-      const parsed = Number(value.trim());
+      const trimmed = value.trim();
+      if (!trimmed) continue;
+      const parsed = Number(trimmed);
       if (Number.isFinite(parsed)) out[key] = parsed;
       continue;
     }
@@ -211,13 +228,27 @@ export async function updatePromotionalProperty(
     if (input.socialMediaHandle !== undefined) details.socialMediaHandle = input.socialMediaHandle;
   }
 
-  const mergedModels = input.primaryModel
-    ? buildModelsList(input.primaryModel, input.secondaryModels ?? [])
-    : current.promotionalModels.map(model => ({
-        type: model.type,
-        isPrimary: model.isPrimary,
-        ...(model.description ? { description: model.description } : {}),
-      }));
+  // Merge primary and secondary models independently: omitting primaryModel preserves the
+  // current primary, omitting secondaryModels preserves the current secondaries (with any
+  // OTHER descriptions), and the OTHER primary description is preserved unless overridden.
+  const currentPrimary = current.promotionalModels.find(model => model.isPrimary) ?? current.promotionalModels[0];
+  const primaryType = input.primaryModel ?? currentPrimary?.type ?? "CONTENT_BLOG_MEDIA";
+  const primaryDescription = primaryType === "OTHER"
+    ? input.primaryModelDescription ?? (currentPrimary?.type === "OTHER" ? currentPrimary.description ?? undefined : undefined)
+    : input.primaryModelDescription;
+  const secondaryEntries = input.secondaryModels
+    ? [...new Set(input.secondaryModels)].filter(type => type !== primaryType)
+        .map(type => ({ type, isPrimary: false }))
+    : current.promotionalModels
+        .filter(model => !model.isPrimary && model.type !== primaryType)
+        .map(model => ({
+          type: model.type, isPrimary: false,
+          ...(model.description ? { description: model.description } : {}),
+        }));
+  const mergedModels = [
+    { type: primaryType, isPrimary: true, ...(primaryType === "OTHER" && primaryDescription ? { description: primaryDescription } : {}) },
+    ...secondaryEntries,
+  ];
   if (mergedModels.filter(model => model.isPrimary).length !== 1) {
     fail("CJ requires exactly one promotionalModel with isPrimary=true.", "validation");
   }

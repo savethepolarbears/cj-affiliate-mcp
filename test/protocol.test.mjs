@@ -38,7 +38,19 @@ for (const modern of [true, false]) {
             count: 0, payloadComplete: true, maxCommissionId: null, records: [],
           } } });
         }
+        if (url.hostname === "graph.cj.com") {
+          return Response.json({ data: { itemList: { id: "61273", name: "Venlo-NL",
+            items: { nextPage: null, records: [{ sku: "A1", name: "Item A" }] } } } });
+        }
         if (url.hostname === "link-search.api.cj.com") {
+          if (url.searchParams.get("advertiser-ids") === "555") {
+            return new Response('<cj-api><links total-matched="1" records-returned="1" page-number="1"><link>' +
+              '<link-id>999</link-id><advertiser-id>555</advertiser-id><advertiser-name>Example</advertiser-name>' +
+              '<relationship-status>joined</relationship-status><allow-deep-linking>true</allow-deep-linking>' +
+              '<seven-day-epc>1.00</seven-day-epc><three-month-epc>2.00</three-month-epc>' +
+              '<destination>https://www.example.com/</destination>' +
+              '<clickUrl>https://www.tkqlhce.com/click-992-999</clickUrl></link></links></cj-api>');
+          }
           return new Response('<cj-api><links total-matched="0" records-returned="0" page-number="1"/></cj-api>');
         }
         if (url.hostname === "advertiser-lookup.api.cj.com") {
@@ -124,6 +136,16 @@ for (const modern of [true, false]) {
         output => assert.deepEqual(output.propertyIds, ["992", "993", "994"])],
       ["cj_get_program_terms", { publisherId: "991" },
         output => { assert.deepEqual(output.terms, []); assert.equal(output.termRowCount, 0); }],
+      ["cj_analyze_earnings", { publisherIds: ["991"] },
+        output => { assert.equal(output.totalRecordsAggregated, 0); assert.deepEqual(output.groups, []); }],
+      ["cj_get_item_list", { itemListId: "61273" },
+        output => { assert.equal(output.items[0].sku, "A1"); assert.equal(output.itemListName, "Venlo-NL"); }],
+      ["cj_build_deep_link", { advertiserId: "555", websiteId: "992", destinationUrl: "https://www.example.com/item", sid: "camp-1" },
+        output => {
+          assert.equal(output.baseLinkId, "999");
+          assert.ok(output.deepLinkUrl.includes("camp-1"));
+          assert.ok(output.deepLinkUrl.includes("url="));
+        }],
     ];
     for (const [name, args, check] of calls) {
       const result = await rpc("tools/call", { ...meta, name, arguments: args });
@@ -131,6 +153,11 @@ for (const modern of [true, false]) {
       assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
       check(result.structuredContent);
     }
+    // Hidden write tools must reject calls when CJ_ENABLE_WRITES is off (default env).
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call",
+      params: { ...meta, name: "cj_create_promotional_property", arguments: { name: "X", dryRun: true } } }) + "\n");
+    const hidden = JSON.parse((await lines.next()).value);
+    assert.ok(hidden.error || hidden.result?.isError, JSON.stringify(hidden));
     if (modern) {
       const oversized = await rpc("tools/call", {
         ...meta, name: "cj_search_products", arguments: { keywords: Array(300).fill("k") },
@@ -210,6 +237,13 @@ test("write tools are hidden by default and exposed only with CJ_ENABLE_WRITES=t
   assert.equal(byName.cj_update_promotional_property.annotations.destructiveHint, true);
   assert.equal(byName.cj_update_promotional_property.annotations.idempotentHint, true);
   assert.ok(tools.filter(tool => !writes.includes(tool)).every(tool => tool.annotations.readOnlyHint === true));
+  // Wire-level dry-run call: validates outputSchema at runtime without any CJ write.
+  child.stdin.write('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cj_create_promotional_property","arguments":{"publisherId":"991","name":"Gate Site","websiteUrl":"https://example.com","dryRun":true}}}\n');
+  const callFrame = JSON.parse((await lines.next()).value);
+  assert.equal(callFrame.id, 3);
+  assert.ok(!callFrame.result?.isError, JSON.stringify(callFrame));
+  assert.equal(callFrame.result.structuredContent.dryRun, true);
+  assert.equal(callFrame.result.structuredContent.mutationInput.name, "Gate Site");
   child.stdin.end();
   await once(child, "exit");
 });

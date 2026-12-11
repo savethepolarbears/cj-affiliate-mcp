@@ -196,6 +196,18 @@ test("vertical presets and opt-in attribution fields are selected and null verti
   assert.match(query, /verticalAttributes \{ brand brandId category/);
 });
 
+test("mixed-publisher batches null out publisher-currency totals instead of summing currencies", async t => {
+  t.mock.method(globalThis, "fetch", async () => batch([
+    { ...record("101", "1.00", "10.00"), publisherId: "101", pubCommissionAmountPubCurrency: "1.00" },
+    { ...record("102", "2.00", "20.00"), publisherId: "202", pubCommissionAmountPubCurrency: "1.80" },
+  ]));
+  const result = await commission({ publisherIds: ["101", "202"] });
+  assert.deepEqual(result.batchTotalsPubCurrency, {
+    netPubCommissionPubCurrency: null, netSaleAmountPubCurrency: null, netOrderDiscountPubCurrency: null,
+  });
+  assert.equal(result.batchTotalsUsd.netPubCommissionUsd, "3.00");
+});
+
 test("fails on non-standard GraphQL errors entries and attributed XML error-messages", async t => {
   const responses = [
     Response.json({ data: { publisherCommissions: { count: 0, payloadComplete: true, maxCommissionId: null, records: [] } },

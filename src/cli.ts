@@ -86,11 +86,12 @@ const commands = {
 
 function help(name?: string, selected?: (typeof commands)[keyof typeof commands]): void {
   if (!selected) {
+    const width = Math.max(...Object.keys(commands).map(key => key.length), "doctor".length) + 2;
     process.stdout.write([
       "Usage: cj <command> [options]",
       "",
-      ...Object.entries(commands).map(([key, value]) => "  " + key.padEnd(14) + value.description),
-      "  doctor        Verify .env permissions, credentials, and live CJ API connectivity.",
+      ...Object.entries(commands).map(([key, value]) => "  " + key.padEnd(width) + value.description),
+      "  " + "doctor".padEnd(width) + "Verify .env permissions, credentials, and live CJ API connectivity.",
       "",
       "Run cj <command> --help for filters. Use --version to display the version.",
     ].join("\n") + "\n");
@@ -162,7 +163,9 @@ async function runDoctor(args: string[]): Promise<void> {
       apiProbe = { ok: true, activePropertyTotalCount: probe.totalCount ?? 0 };
     } catch (error) {
       apiProbe = { ok: false, error: publicError(error) };
-      process.exitCode = 1;
+      process.exitCode = error instanceof CjError
+        ? error.kind === "validation" ? 2 : error.kind === "auth" ? 3 : error.kind === "rate_limit" ? 11 : 1
+        : 1;
     }
   }
   process.stdout.write(JSON.stringify({ version: projectVersion(), ...envReport, apiProbe }, null, values.pretty ? 2 : undefined) + "\n");
@@ -181,8 +184,11 @@ async function main([name, ...args]: string[]): Promise<void> {
     help: { type: "boolean", short: "h" },
     pretty: { type: "boolean" },
     "max-bytes": { type: "string" },
-    "enable-writes": { type: "boolean" },
   };
+  // --enable-writes only exists on the write commands; elsewhere it is an unknown option.
+  if (name === "create-property" || name === "update-property") {
+    options["enable-writes"] = { type: "boolean" };
+  }
   for (const { flag, type } of selected.fields) {
     options[flag] = type === "boolean" ? { type: "boolean" } : { type: "string", multiple: type === "array" };
     if (type === "boolean") options["no-" + flag] = { type: "boolean" };
