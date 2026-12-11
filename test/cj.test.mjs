@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commissionsInput, getCommissions, linksInput, searchLinks } from "../dist/cj.js";
+import { commissionsInput, formatRows, getCommissions, linksInput, searchLinks } from "../dist/cj.js";
 
 process.env.CJ_PERSONAL_ACCESS_TOKEN = "synthetic-fixture";
 process.env.CJ_PUBLISHER_CID = "101";
@@ -42,7 +42,12 @@ test("sums large USD strings and negative corrections exactly, passes cursor and
   });
   const result = await commission({ publisherIds: ["303"], sinceCommissionId: "100", includeItems: true });
   assert.equal(result.nextCursorSinceCommissionId, "102");
-  assert.deepEqual(result.batchTotalsUsd, { netPubCommissionUsd: "9007199254740992.999999", netSaleAmountUsd: "0.00" });
+  assert.deepEqual(result.batchTotalsUsd, {
+    grossOriginalCommissionUsd: "9007199254740993.000001",
+    adjustmentsCommissionUsd: "-0.000002",
+    netPubCommissionUsd: "9007199254740992.999999",
+    netSaleAmountUsd: "0.00",
+  });
   assert.equal(result.records[1].original, false);
 });
 
@@ -105,6 +110,62 @@ test("rejects XML declarations and invalid envelopes, preserves empty results an
   await assert.rejects(links(), /unexpected XML/);
   assert.deepEqual((await links()).links, []);
   await assert.rejects(links(), error => /401/.test(error.message) && !error.message.includes("synthetic-fixture"));
+});
+
+test("accepts fractional seconds and timezone offsets, normalizing to canonical UTC Z", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, options) => {
+    assert.match(JSON.parse(options.body).query, /sincePostingDate: "2026-12-01T00:00:00Z"/);
+    assert.match(JSON.parse(options.body).query, /beforePostingDate: "2026-12-01T23:00:00Z"/);
+    return batch([]);
+  });
+  await commission({ sincePostingDate: "2026-12-01T00:00:00.000Z", beforePostingDate: "2026-12-02T00:00:00+01:00" });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(
+    commissionsInput.parse({ sincePostingDate: "2026-12-01T12:00:00.500Z" }).sincePostingDate,
+    "2026-12-01T12:00:00Z",
+  );
+});
+
+test("surfaces sanitized CJ GraphQL details, XML errors and Retry-After without leaking the token", async t => {
+  const responses = [
+    Response.json({ errors: [{ message: "Not authorized for publisherId 999999" }] }),
+    Response.json({ errors: [{ message: "bad token synthetic-fixture here" }] }),
+    new Response("<cj-api><error-message>Invalid website-id 123</error-message></cj-api>"),
+    new Response(null, { status: 429, headers: { "retry-after": "30" } }),
+    new Response(null, { status: 401 }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  await assert.rejects(commission(), /Not authorized for publisherId 999999/);
+  await assert.rejects(commission(), error => /\[REDACTED\]/.test(error.message) && !error.message.includes("synthetic-fixture"));
+  await assert.rejects(links(), /Invalid website-id 123/);
+  await assert.rejects(links(), error => /Retry after 30/.test(error.message) && error.kind === "rate_limit");
+  await assert.rejects(links(), error => /Authentication failed/.test(error.message) && error.kind === "auth");
+});
+
+test("formatRows counts oversized rows and keeps the byte budget exact", () => {
+  const rows = [{ id: "big", blob: "x".repeat(8_000) }, { id: "small1" }, { id: "small2" }];
+  const output = formatRows({}, "records", rows, 0, 3);
+  assert.equal(output.oversizedRowsOmitted, 1);
+  assert.deepEqual(output.records.map(row => row.id), ["small1", "small2"]);
+  assert.ok(Buffer.byteLength(JSON.stringify(output)) <= 7_500);
+  assert.equal(output.nextRowOffset, null);
+});
+
+test("fans out multi-PID link searches in parallel and merges attribution", async t => {
+  let active = 0;
+  let maxActive = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    active--;
+    const pid = url.searchParams.get("website-id");
+    return new Response(xml('<link><link-id>' + pid + '</link-id></link>'));
+  });
+  const result = await links({ websiteIds: ["202", "303"] });
+  assert.equal(maxActive, 2);
+  assert.deepEqual(result.links.map(link => link.attributedWebsitePid), ["202", "303"]);
+  assert.deepEqual(result.propertyPages.map(page => page.websiteId), ["202", "303"]);
 });
 
 test("returns replayable commission date bounds for cursor and row pagination", async t => {

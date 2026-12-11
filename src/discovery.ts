@@ -123,26 +123,29 @@ export async function listPromotionalProperties(input: z.infer<typeof properties
     return formatRows({ publisherId, ...metadata, offset, limit }, "properties", properties, recordOffset, limit);
   }
   // CJ does not document what an omitted status returns, so ALL queries each status explicitly.
+  // Pages within a status stay sequential (nextOffset depends on the previous page);
+  // statuses themselves are independent and fan out in parallel.
   const statuses = status === "ALL" ? propertyStatuses : [status];
-  const ids = new Set<string>();
-  let totalCount = 0;
-  for (const current of statuses) {
+  const perStatus = await Promise.all(statuses.map(async current => {
+    const statusIds = new Set<string>();
     const head = await fetchPropertyPage(publisherId, current, search, limit, 0);
-    totalCount += head.totalCount;
-    if (totalCount > maxInventorySize) {
-      fail("CJ matched more than 10,000 properties. Fetch pages with a single status or narrow the search.");
-    }
     let page = head;
     for (;;) {
       if (page.totalCount !== head.totalCount) fail("CJ property counts changed during the inventory. Retry the request.");
       for (const property of page.properties) {
-        if (ids.has(property.id)) fail("CJ repeated a property during the inventory. Retry the request.");
-        ids.add(property.id);
+        if (statusIds.has(property.id)) fail("CJ repeated a property during the inventory. Retry the request.");
+        statusIds.add(property.id);
       }
       if (page.nextOffset === null) break;
       page = await fetchPropertyPage(publisherId, current, search, limit, page.nextOffset);
     }
+    return { ids: statusIds, totalCount: head.totalCount };
+  }));
+  const totalCount = perStatus.reduce((sum, { totalCount: count }) => sum + count, 0);
+  if (totalCount > maxInventorySize) {
+    fail("CJ matched more than 10,000 properties. Fetch pages with a single status or narrow the search.");
   }
+  const ids = new Set(perStatus.flatMap(({ ids: statusIds }) => [...statusIds]));
   if (ids.size !== totalCount) fail("CJ returned an incomplete property inventory. Retry the request.");
   const propertyIds = [...ids];
   return formatRows({ publisherId, status, count: ids.size, totalCount },
@@ -222,8 +225,9 @@ export async function searchProducts(input: z.infer<typeof productsInput>): Prom
     ? requiredId(requestedPid, "CJ_WEBSITE_PID")
     : null;
   const useCursor = Boolean(input.pageToken) || input.paginationMode === "cursor";
-  const pages = [];
-  for (const propertyId of new Set(input.websiteIds ?? [pid])) {
+  // CJ allows only one PID per publisher request, so multi-PID searches stay one call
+  // per PID; those independent calls run in parallel (reserveCall is synchronous).
+  const pages = await Promise.all([...new Set(input.websiteIds ?? [pid])].map(async propertyId => {
     const fields = [
       "id catalogId title description advertiserId advertiserName advertiserCountry",
       useCursor ? "" : "brand gtin imageLink availability",
@@ -243,8 +247,8 @@ export async function searchProducts(input: z.infer<typeof productsInput>): Prom
     const metadata = useCursor
       ? { totalCount: result.totalCount, count: result.count, limit, nextPageToken: result.nextPage ?? null }
       : pagination(result.totalCount, result.count, offset, limit);
-    pages.push({ pid: propertyId, metadata, products: result.resultList });
-  }
+    return { pid: propertyId, metadata, products: result.resultList };
+  }));
   if (!input.websiteIds) {
     const page = pages[0]!;
     return formatRows({ ...page.metadata, attributedWebsitePid: page.pid },
@@ -292,6 +296,7 @@ const advertiserFields = {
   relationshipStatus: "relationship-status", programUrl: "program-url", language: "language",
   networkRank: "network-rank", sevenDayEpc: "seven-day-epc", threeMonthEpc: "three-month-epc",
   performanceIncentives: "performance-incentives", mobileTrackingCertified: "mobile-tracking-certified",
+  mobileSupported: "mobile-supported", cookielessTrackingEnabled: "cookieless-tracking-enabled",
 } as const;
 
 function normaliseAdvertiser(advertiser: Record<string, unknown>) {
@@ -310,7 +315,9 @@ function normaliseAdvertiser(advertiser: Record<string, unknown>) {
 export async function lookupAdvertisers(input: z.infer<typeof advertisersInput>): Promise<Record<string, unknown>> {
   const { advertiserName, keywords, pageNumber, recordsPerPage, recordOffset } = input;
   const requestorCid = requiredId(input.requestorCid ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
-  const hasSearchFilter = advertiserName || keywords || input.mobileTrackingCertified !== undefined;
+  // mobile-tracking-certified alone is not a CJ selector: it needs advertiser-ids
+  // (defaulted to "joined" below) or it silently matches nothing.
+  const hasSearchFilter = Boolean(advertiserName || keywords);
   const ids = input.advertiserIds?.toLowerCase() ?? (hasSearchFilter ? undefined : "joined");
   const { rows, metadata } = await readXmlPage("advertisers", "advertiser", {
     "requestor-cid": requestorCid,

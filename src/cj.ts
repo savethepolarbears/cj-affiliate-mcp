@@ -2,11 +2,12 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import * as z from "zod/v4";
 
 const DAY = 86_400_000;
-const MAX_RESULT_BYTES = 7_500;
+export const MAX_RESULT_BYTES = 7_500;
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const MICROS = 1_000_000n;
 export const cjId = z.string().regex(/^\d{1,32}$/, "Expected a numeric CJ ID");
-export const timestamp = z.iso.datetime({ precision: 0 });
+export const timestamp = z.iso.datetime({ offset: true })
+  .transform(value => new Date(Date.parse(value)).toISOString().replace(/\.\d{3}Z$/, "Z"));
 export const pageOffset = z.number().int().min(0).max(10_000).default(0);
 const money = z.string().regex(/^-?\d{1,36}(?:\.\d{1,6}0*)?$/);
 export const countryCode = z.string().regex(/^[A-Za-z]{2}$/).transform(value => value.toUpperCase());
@@ -21,6 +22,8 @@ export const commissionsInput = z.object({
   advertiserIds: z.array(cjId).min(1).max(50).optional(),
   websiteIds: z.array(cjId).min(1).max(50).optional(),
   actionStatuses: z.array(z.enum(["new", "extended", "locked", "closed"])).min(1).max(4).optional(),
+  actionTypes: z.array(z.enum(["bonus", "click", "imp", "item_lead", "item_sale", "perf_inc", "sim_lead", "sim_sale"])).min(1).max(8).optional(),
+  validationStatuses: z.array(z.enum(["PENDING", "ACCEPTED", "DECLINED", "AUTOMATED"])).min(1).max(4).optional(),
   sinceCommissionId: cjId.optional().describe("Use maxCommissionId from the previous CJ batch."),
   includeItems: z.boolean().default(false),
   recordOffset: pageOffset.describe("Inspect another slice of the same batch. Keep filters and cursor fixed."),
@@ -55,6 +58,13 @@ const commissionRecord = z.looseObject({
   original: z.boolean(),
   pubCommissionAmountUsd: money,
   saleAmountUsd: money.nullable(),
+  shopperId: z.string().nullish(),
+  originalActionId: z.string().nullish(),
+  correctionReason: z.string().nullish(),
+  coupon: z.string().nullish(),
+  country: z.string().nullish(),
+  isCrossDevice: z.boolean().nullish(),
+  validationStatus: z.string().nullish(),
 });
 
 const commissionBatch = z.object({
@@ -68,10 +78,25 @@ const commissionBatch = z.object({
   }),
 });
 
-class CjError extends Error {}
+export type ErrorKind = "auth" | "rate_limit" | "validation" | "upstream";
 
-export function fail(message: string): never {
-  throw new CjError(message);
+export class CjError extends Error {
+  constructor(message: string, public readonly kind: ErrorKind = "upstream") {
+    super(message);
+    this.name = "CjError";
+  }
+}
+
+export function fail(message: string, kind: ErrorKind = "upstream"): never {
+  throw new CjError(message, kind);
+}
+
+/** CJ error text can echo request values, so strip the bearer token, control characters, and length before surfacing it. */
+export function sanitizeDetail(raw: unknown, maxLength = 240): string {
+  const token = process.env.CJ_PERSONAL_ACCESS_TOKEN?.trim();
+  let text = String(raw ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  if (token && token.length > 4) text = text.replaceAll(token, "[REDACTED]");
+  return text.length > maxLength ? text.slice(0, maxLength) + "..." : text;
 }
 
 export function publicError(error: unknown): string {
@@ -152,9 +177,14 @@ async function request(
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    fail("CJ " + endpoint + " HTTP " + response.status + (response.status === 429
-      ? ". Rate limited. Retry later."
-      : ". Verify request parameters and account access."));
+    if (response.status === 429) {
+      const retryAfter = sanitizeDetail(response.headers.get("retry-after"), 64);
+      fail("CJ " + endpoint + " HTTP 429. Rate limited." + (retryAfter ? " Retry after " + retryAfter + "." : " Retry later."), "rate_limit");
+    }
+    if (response.status === 401 || response.status === 403) {
+      fail("CJ " + endpoint + " HTTP " + response.status + ". Authentication failed. Check CJ_PERSONAL_ACCESS_TOKEN and publisher access.", "auth");
+    }
+    fail("CJ " + endpoint + " HTTP " + response.status + ". Verify request parameters and account access.");
   }
   if (!response.body) fail("CJ returned an empty response body.");
   const chunks: Uint8Array[] = [];
@@ -169,7 +199,7 @@ async function request(
 
 export function formatRows<T>(
   metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers" | "properties" | "propertyIds" | "terms",
-  rows: T[], offset: number, limit: number,
+  rows: T[], offset: number, limit: number, maxBytes: number = MAX_RESULT_BYTES,
 ): Record<string, unknown> {
   const output = {
     ...metadata,
@@ -180,18 +210,29 @@ export function formatRows<T>(
   };
   const shown = output[key] as T[];
   let index = offset;
+  const bounded = Number.isFinite(maxBytes);
+  // Measure the envelope once, then each row once; 16 bytes of headroom covers the
+  // digits nextRowOffset/oversizedRowsOmitted gain as previews grow.
+  let usedBytes = bounded ? Buffer.byteLength(JSON.stringify(output)) + 16 : 0;
   for (; index < rows.length && index - offset < limit; index++) {
     const row = rows[index]!;
-    output.nextRowOffset = index + 1 < rows.length ? index + 1 : null;
-    shown.push(row);
-    if (Buffer.byteLength(JSON.stringify(output)) <= MAX_RESULT_BYTES) continue;
-    shown.pop();
+    if (!bounded) {
+      shown.push(row);
+      continue;
+    }
+    const rowBytes = Buffer.byteLength(JSON.stringify(row) ?? "") + (shown.length > 0 ? 1 : 0);
+    if (usedBytes + rowBytes <= maxBytes) {
+      shown.push(row);
+      usedBytes += rowBytes;
+      continue;
+    }
     if (shown.length > 0) break;
     output.oversizedRowsOmitted++;
   }
   output.nextRowOffset = limit > 0 && index < rows.length ? index : null;
   return output;
 }
+
 
 export async function queryCj(endpoint: "commissions" | "products" | "properties" | "terms", query: string): Promise<unknown> {
   const raw = await request(endpoint, {
@@ -205,8 +246,12 @@ export async function queryCj(endpoint: "commissions" | "products" | "properties
   } catch {
     return fail("CJ GraphQL returned invalid JSON.");
   }
-  if (z.object({ errors: z.array(z.unknown()).min(1) }).safeParse(payload).success) {
-    fail("CJ returned GraphQL errors. Verify the request and publisher access.");
+  const errorCheck = z.object({
+    errors: z.array(z.object({ message: z.string().optional() }).loose()).min(1),
+  }).safeParse(payload);
+  if (errorCheck.success) {
+    const detail = sanitizeDetail(errorCheck.data.errors.map(error => error.message).filter(Boolean).join("; "));
+    fail("CJ GraphQL error" + (detail ? ": " + detail : ". Verify the request and publisher access."));
   }
   return payload;
 }
@@ -228,14 +273,17 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
     advertiserIds: input.advertiserIds,
     websiteIds: input.websiteIds,
     actionStatuses: input.actionStatuses,
+    actionTypes: input.actionTypes,
+    validationStatuses: input.validationStatuses,
     sinceCommissionId: input.sinceCommissionId,
   };
   const argsLiteral = Object.entries(args).filter(([, value]) => value !== undefined)
     .map(([key, value]) => key + ": " + JSON.stringify(value)).join(", ");
   const items = input.includeItems ? "items { sku quantity perItemSaleAmountUsd totalCommissionUsd }" : "";
   const query = "{ publisherCommissions(" + argsLiteral + ") { count payloadComplete maxCommissionId records { " +
-    "commissionId orderId original actionStatus actionType actionTrackerId actionTrackerName aid advertiserId " +
+    "commissionId orderId original originalActionId correctionReason actionStatus actionType actionTrackerId actionTrackerName aid advertiserId " +
     "advertiserName websiteId websiteName eventDate postingDate lockingDate pubCommissionAmountUsd saleAmountUsd " +
+    "shopperId coupon country isCrossDevice validationStatus " +
     items + " } } }";
   const parsed = commissionBatch.safeParse(await queryCj("commissions", query));
   if (!parsed.success || parsed.data.data.publisherCommissions.count !== parsed.data.data.publisherCommissions.records.length) {
@@ -257,6 +305,8 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
     maxCommissionId: batch.maxCommissionId ?? null,
     nextCursorSinceCommissionId: batch.payloadComplete ? null : batch.maxCommissionId,
     batchTotalsUsd: {
+      grossOriginalCommissionUsd: sumUsd(batch.records.filter(record => record.original).map(record => record.pubCommissionAmountUsd)),
+      adjustmentsCommissionUsd: sumUsd(batch.records.filter(record => !record.original).map(record => record.pubCommissionAmountUsd)),
       netPubCommissionUsd: sumUsd(batch.records.map(record => record.pubCommissionAmountUsd)),
       netSaleAmountUsd: sumUsd(batch.records.map(record => record.saleAmountUsd)),
     },
@@ -293,7 +343,10 @@ async function readXml(
   const parsed = xmlRoot.safeParse(parser.parse(xml));
   if (!parsed.success) fail("CJ returned an unexpected XML response.");
   const root = parsed.data["cj-api"];
-  if (root["error-message"] !== undefined) fail("CJ returned an API error. Verify account access and filters.");
+  if (root["error-message"] !== undefined) {
+    const detail = sanitizeDetail(root["error-message"]);
+    fail("CJ API error" + (detail ? ": " + detail : ". Verify account access and filters."));
+  }
   return root;
 }
 
@@ -366,10 +419,8 @@ async function fetchLinks(input: z.infer<typeof linksInput>, websiteId: string) 
 
 export async function searchLinks(input: z.infer<typeof linksInput>): Promise<Record<string, unknown>> {
   const ids = input.websiteIds ?? [input.websiteId ?? requiredId(process.env.CJ_WEBSITE_PID?.trim(), "CJ_WEBSITE_PID")];
-  const pages = [];
-  for (const pid of new Set(ids)) {
-    pages.push({ pid, ...await fetchLinks(input, pid) });
-  }
+  // reserveCall runs synchronously before each fetch, so parallel fan-out stays race-free.
+  const pages = await Promise.all([...new Set(ids)].map(async pid => ({ pid, ...await fetchLinks(input, pid) })));
   if (pages.length === 1 && !input.websiteIds) {
     const { links, metadata, pid } = pages[0]!;
     return formatRows({ ...metadata, attributedWebsitePid: pid }, "links", links, input.recordOffset, links.length);

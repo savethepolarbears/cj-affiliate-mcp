@@ -109,6 +109,34 @@ test("normalizes Advertiser Lookup singleton XML with item-list rates and leadin
     defaultCommission: "5.00%", itemListCommissions: [{ id: "007", name: "Promo", rate: "USD 1.00" }] }]);
 });
 
+test("defaults mobile-only lookup to joined advertisers and maps mobile response fields", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async url => {
+    assert.equal(url.searchParams.get("advertiser-ids"), "joined");
+    assert.equal(url.searchParams.get("mobile-tracking-certified"), "true");
+    return advertisers('<advertiser><advertiser-id>7</advertiser-id><mobile-supported>true</mobile-supported>' +
+      '<mobile-tracking-certified>true</mobile-tracking-certified><cookieless-tracking-enabled>false</cookieless-tracking-enabled></advertiser>', 1);
+  });
+  const [match] = (await lookup({ mobileTrackingCertified: true })).advertisers;
+  assert.equal(match.mobileSupported, "true");
+  assert.equal(match.cookielessTrackingEnabled, "false");
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("fans out multi-PID product searches in parallel", async t => {
+  let active = 0;
+  let maxActive = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    active--;
+    return graph("shoppingProducts", [{ id: "same-product" }]);
+  });
+  const result = await product({ websiteIds: ["200", "300"] });
+  assert.equal(maxActive, 2);
+  assert.deepEqual(result.propertyPages.map(page => page.websiteId), ["200", "300"]);
+});
+
 test("preserves explicit lookup filters, supports empty pages and rejects disallowed XML", async t => {
   const replies = [
     advertisers("", 0, 2),
