@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cj-affiliate": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/server.js"]
+    }
+  }
+}

@@ -2,7 +2,7 @@
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import * as z from "zod/v4";
 import { commissionsInput, getCommissions, linksInput, publicError, searchLinks, type OutputOptions } from "./cj.js";
-import { loadCjEnvironment, projectVersion } from "./config.js";
+import { inspectCjEnvironment, loadCjEnvironment, projectVersion } from "./config.js";
 import {
   advertisersInput, feedsInput, listProductFeeds, lookupAdvertisers, productsInput, searchProducts,
   propertiesInput, listPromotionalProperties,
@@ -81,6 +81,7 @@ function help(name?: string, selected?: (typeof commands)[keyof typeof commands]
       "Usage: cj <command> [options]",
       "",
       ...Object.entries(commands).map(([key, value]) => "  " + key.padEnd(14) + value.description),
+      "  doctor        Verify .env permissions, credentials, and live CJ API connectivity.",
       "",
       "Run cj <command> --help for filters. Use --version to display the version.",
     ].join("\n") + "\n");
@@ -111,12 +112,58 @@ function usageError(message: string): void {
   process.exitCode = 2;
 }
 
+/** Zero-secret diagnostic: `.env` resolution/permissions plus an optional live CJ probe (`--offline` skips the network). */
+async function runDoctor(args: string[]): Promise<void> {
+  let values: { pretty?: boolean; offline?: boolean; help?: boolean };
+  try {
+    ({ values } = parseArgs({
+      args,
+      allowPositionals: false,
+      options: {
+        pretty: { type: "boolean" },
+        offline: { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+      },
+    }));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Invalid options.";
+    return usageError((reason.endsWith(".") ? reason : reason + ".") + " Run cj doctor --help.");
+  }
+  if (values.help) {
+    process.stdout.write([
+      "Usage: cj doctor [--offline] [--pretty]",
+      "Verify local .env configuration, file permissions, and live CJ publisher access without printing secrets.",
+    ].join("\n") + "\n");
+    return;
+  }
+  try {
+    loadCjEnvironment();
+  } catch {
+    process.stderr.write("Could not load the CJ environment file. Check CJ_ENV_FILE and file permissions.\n");
+    process.exitCode = 1;
+    return;
+  }
+  const envReport = inspectCjEnvironment();
+  let apiProbe: Record<string, unknown> = { skipped: Boolean(values.offline) };
+  if (!values.offline) {
+    try {
+      const probe = await listPromotionalProperties({ all: false, status: "ACTIVE", limit: 1, offset: 0, recordOffset: 0 });
+      apiProbe = { ok: true, activePropertyTotalCount: probe.totalCount ?? 0 };
+    } catch (error) {
+      apiProbe = { ok: false, error: publicError(error) };
+      process.exitCode = 1;
+    }
+  }
+  process.stdout.write(JSON.stringify({ version: projectVersion(), ...envReport, apiProbe }, null, values.pretty ? 2 : undefined) + "\n");
+}
+
 async function main([name, ...args]: string[]): Promise<void> {
   if (!name || name === "--help" || name === "-h") return help();
   if (name === "--version" || name === "-v") {
     process.stdout.write(projectVersion() + "\n");
     return;
   }
+  if (name === "doctor") return runDoctor(args);
   if (!Object.hasOwn(commands, name)) return usageError("Unknown command. Run cj --help.");
   const selected = commands[name as keyof typeof commands];
   const options: NonNullable<ParseArgsConfig["options"]> = {

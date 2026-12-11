@@ -12,6 +12,23 @@ export const pageOffset = z.number().int().min(0).max(10_000).default(0);
 const money = z.string().regex(/^-?\d{1,36}(?:\.\d{1,6}0*)?$/);
 export const countryCode = z.string().regex(/^[A-Za-z]{2}$/).transform(value => value.toUpperCase());
 export const textFilter = z.string().trim().min(1).max(250).optional();
+/** Link Sub-ID appended to `clickUrl` as `?sid=`; Link Search has no server-side sid parameter. Products use `shopperId` instead. */
+export const sidInput = z.string().trim().min(1).max(64)
+  .regex(/^[A-Za-z0-9_.-]+$/, "Expected a CJ Sub-ID value")
+  .refine(value => value !== "0", { message: "sid must not be 0." }).optional()
+  .describe("Optional Sub-ID (1-64 URL-safe chars, never '0') appended to attributed link click URLs.");
+
+/** Appends or replaces the `sid` query parameter on a CJ tracking URL; unparseable URLs are returned unchanged. */
+export function withSid(clickUrl: string | null, sid?: string): string | null {
+  if (!clickUrl || !sid) return clickUrl;
+  try {
+    const parsed = new URL(clickUrl);
+    parsed.searchParams.set("sid", sid);
+    return parsed.toString();
+  } catch {
+    return clickUrl;
+  }
+}
 
 export const commissionsInput = z.object({
   publisherIds: z.array(cjId).min(1).max(50).optional(),
@@ -68,6 +85,7 @@ export const linksInput = z.object({
   eventName: textFilter.describe("Event or occurrence the link relates to, such as a holiday."),
   category: textFilter,
   allowDeepLinking: z.boolean().optional(),
+  sid: sidInput,
   crossDeviceOnly: z.boolean().optional(),
   mobileAppDownload: z.boolean().optional(),
   mobileOptimized: z.boolean().optional(),
@@ -486,7 +504,7 @@ async function fetchLinks(input: z.infer<typeof linksInput>, websiteId: string) 
   const { rows, metadata } = await readXmlPage("links", "link", params, input.recordsPerPage);
   const links = rows.map(item => ({
     ...Object.fromEntries(Object.entries(linkFields).map(([key, field]) => [key, stringValue(item[field])])),
-    clickUrl: stringValue(item.clickUrl ?? item.clickURL),
+    clickUrl: withSid(stringValue(item.clickUrl ?? item.clickURL), input.sid),
     linkCodeHtml: htmlValue(item["link-code-html"]),
     linkCodeJavascript: htmlValue(item["link-code-javascript"]),
     lastUpdated: stringValue(item["last-updated"] ?? item["link-updated"]),

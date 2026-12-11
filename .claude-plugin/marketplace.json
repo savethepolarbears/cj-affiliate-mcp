@@ -1,0 +1,16 @@
+{
+  "name": "cj-affiliate-plugins",
+  "owner": {
+    "name": "savethepolarbears"
+  },
+  "plugins": [
+    {
+      "name": "cj-affiliate",
+      "source": "./",
+      "description": "Read-only CJ Affiliate publisher MCP server and workflow skills for advertiser research, tracked link and product discovery, contract rate comparison, and commission auditing.",
+      "version": "1.3.0",
+      "license": "MIT",
+      "keywords": ["affiliate", "cj", "commissions", "mcp", "products", "tracking-links"]
+    }
+  ]
+}

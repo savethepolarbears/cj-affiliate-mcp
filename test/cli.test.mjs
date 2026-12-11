@@ -229,3 +229,31 @@ test("CJ CLI shares project env, query handling and JSON output for all seven co
   assert.match(failure.stderr, /HTTP 400/);
   assert.doesNotMatch(failure.stderr, /synthetic-cli/);
 });
+
+test("CJ CLI doctor --offline reports configuration and file mode without printing secrets", async t => {
+  const project = await mkdtemp(join(tmpdir(), "cj-cli-doctor-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await cp(join(root, "dist"), join(project, "dist"), { recursive: true });
+  await cp(join(root, "package.json"), join(project, "package.json"));
+  await symlink(join(root, "node_modules"), join(project, "node_modules"), "dir");
+  await writeFile(join(project, ".env"),
+    "CJ_PUBLISHER_CID=991\nCJ_WEBSITE_PID=992\nCJ_PERSONAL_ACCESS_TOKEN=synthetic-doctor\n", { mode: 0o600 });
+  const result = cli(["doctor", "--offline", "--pretty"], project);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  const report = JSON.parse(result.stdout);
+  assert.match(report.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(report.envFile.exists, true);
+  assert.equal(report.envFile.explicit, false);
+  assert.equal(report.envFile.modeOctal, "600");
+  assert.equal(report.envFile.worldReadableWarning, false);
+  assert.deepEqual(report.configured, {
+    hasPersonalAccessToken: true, hasPublisherCid: true, hasDefaultWebsitePid: true,
+  });
+  assert.deepEqual(report.apiProbe, { skipped: true });
+  assert.doesNotMatch(result.stdout, /synthetic-doctor|Bearer/);
+  assert.match(cli([]).stdout, /doctor/);
+  const unknown = cli(["doctor", "--unknown-flag"], project);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /Unknown option '--unknown-flag'\. Run cj doctor --help\./);
+});

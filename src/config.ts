@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,9 +9,37 @@ export function projectVersion(): string {
 }
 
 export function loadCjEnvironment(): void {
+  const { path, explicit } = resolveCjEnvPath();
+  if (explicit || existsSync(path)) process.loadEnvFile(path);
+}
+
+/** Resolves CJ_ENV_FILE against the caller's working directory; the default `.env` stays anchored to the project checkout. */
+export function resolveCjEnvPath(): { path: string; explicit: boolean } {
   const override = process.env.CJ_ENV_FILE?.trim() || undefined;
-  // An explicit relative CJ_ENV_FILE belongs to the caller's working directory;
-  // the default .env stays anchored to the project checkout.
-  const envFile = override ? resolve(process.cwd(), override) : resolve(projectRoot, ".env");
-  if (override || existsSync(envFile)) process.loadEnvFile(envFile);
+  return override
+    ? { path: resolve(process.cwd(), override), explicit: true }
+    : { path: resolve(projectRoot, ".env"), explicit: false };
+}
+
+/** Zero-secret diagnostic snapshot for `cj doctor`: configuration presence and POSIX `.env` permissions, never credential values. */
+export function inspectCjEnvironment(): Record<string, unknown> {
+  const { path, explicit } = resolveCjEnvPath();
+  const fileExists = existsSync(path);
+  let modeOctal: string | null = null;
+  let worldReadableWarning = false;
+  if (fileExists && process.platform !== "win32") {
+    const mode = statSync(path).mode & 0o777;
+    modeOctal = mode.toString(8).padStart(3, "0");
+    // Group/other read bits on a file holding a CJ personal access token are worth flagging.
+    worldReadableWarning = (mode & 0o044) !== 0;
+  }
+  return {
+    nodeVersion: process.version,
+    envFile: { path, explicit, exists: fileExists, modeOctal, worldReadableWarning },
+    configured: {
+      hasPersonalAccessToken: Boolean(process.env.CJ_PERSONAL_ACCESS_TOKEN?.trim()),
+      hasPublisherCid: Boolean(process.env.CJ_PUBLISHER_CID?.trim()),
+      hasDefaultWebsitePid: Boolean(process.env.CJ_WEBSITE_PID?.trim()),
+    },
+  };
 }
