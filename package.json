@@ -2,6 +2,7 @@
   "name": "cj-affiliate-mcp",
   "version": "1.2.0",
   "description": "Read-only CLI and local MCP server for CJ Affiliate publisher APIs",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "bin": { "cj": "dist/cli.js" },

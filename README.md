@@ -124,3 +124,7 @@ Use an absolute path to Node if a desktop client's PATH differs from your shell.
 ## API references
 
 [CJ Developer Portal](https://developers.cj.com/) · [Promotional Properties](https://docs.cj.com/docs/pub-promotionalproperties-api) · [Advertiser Lookup](https://docs.cj.com/docs/advertiserlookup-api) · [Product query reference](https://docs.cj.com/docs/productfeed-api-search-query) · [Program Terms schema](https://docs.cj.com/docs/programterms-api-schema) · [Commission Detail schema](https://docs.cj.com/docs/pub-commissiondetail-parameters)
+
+## License
+
+MIT. See [LICENSE](LICENSE).
