@@ -225,6 +225,42 @@ test("keeps multi-property product results and attribution separate", async t =>
   await assert.rejects(product({ websiteId: "200", websiteIds: ["300"] }), /Use websiteId or websiteIds/);
 });
 
+test("routes travel, finance and all verticals to their CJ roots with valid selections", async t => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    const query = JSON.parse(options.body).query;
+    seen.push(query);
+    if (query.includes("travelExperienceProducts(")) return graph("travelExperienceProducts", [{ id: "tr-1" }]);
+    if (query.includes("financeProducts(")) return graph("financeProducts", [{ id: "fi-1" }]);
+    return graph("products", [{ id: "all-1" }]);
+  });
+  assert.equal((await product({ vertical: "travel", keywords: ["hotel"] })).products[0].id, "tr-1");
+  assert.match(seen[0], /travelExperienceProducts\(companyId:/);
+  assert.match(seen[0], /linkCode\(pid: "200"\)/);
+  assert.doesNotMatch(seen[0], /shoppingProducts/);
+  assert.equal((await product({ vertical: "finance", keywords: ["card"] })).products[0].id, "fi-1");
+  assert.match(seen[1], /financeProducts\(companyId:/);
+  assert.match(seen[1], /\.\.\. on CreditCard \{ creditRating marketingCopy cardType \}/);
+  assert.equal((await product({ vertical: "all", offset: 5, limit: 3 })).products[0].id, "all-1");
+  assert.match(seen[2], /products\(companyId:[^)]*offset: 5/);
+});
+
+test("passes shopperId to linkCode and rejects vertical-incompatible filters before fetch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.match(JSON.parse(options.body).query, /linkCode\(pid: "456", shopperId: "camp-1"\)/);
+    return graph("shoppingProducts", [{ id: "sku-1" }]);
+  });
+  await product({ websiteId: "456", shopperId: "camp-1" });
+  assert.equal(fetch.mock.callCount(), 1);
+  await assert.rejects(product({ shopperId: "bad id!" }));
+  await assert.rejects(product({ shopperId: "0" }), /must not be 0/);
+  await assert.rejects(product({ paginationMode: "cursor", vertical: "travel" }), /Cursor pagination/);
+  await assert.rejects(product({ vertical: "finance", currency: "USD" }), /Finance vertical/);
+  await assert.rejects(product({ vertical: "travel", gtin: "12345678" }), /vertical=shopping/);
+  await assert.rejects(product({ vertical: "all", extraFields: ["mpn"] }), /vertical=shopping/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("shrinks nextLimit at the CJ offset window so the next page stays valid", async t => {
   const rows = Array.from({ length: 25 }, (_, index) => ({ id: String(index) }));
   t.mock.method(globalThis, "fetch", async () => graph("shoppingProducts", rows, 20_000));

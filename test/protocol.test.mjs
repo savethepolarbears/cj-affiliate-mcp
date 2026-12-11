@@ -62,7 +62,10 @@ for (const modern of [true, false]) {
       "cj_get_commissions", "cj_get_program_terms", "cj_list_product_feeds", "cj_list_promotional_properties", "cj_lookup_advertisers", "cj_search_links", "cj_search_products",
     ]);
     for (const tool of result.tools) {
-      assert.deepEqual(tool.annotations, { readOnlyHint: true, openWorldHint: true });
+      assert.deepEqual(tool.annotations,
+        { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+      assert.ok(typeof tool.title === "string" && tool.title.length > 0, tool.name + " title");
+      assert.equal(tool.outputSchema?.type, "object", tool.name + " outputSchema");
     }
     if (process.env.CJ_SCHEMA_OUTPUT) {
       for (const tool of result.tools) {
@@ -75,6 +78,13 @@ for (const modern of [true, false]) {
     assert.ok(!properties.isError, JSON.stringify(properties));
     assert.equal(properties.structuredContent.properties[0].id, "992");
     assert.deepEqual(properties.structuredContent, JSON.parse(properties.content[0].text));
+    if (modern) {
+      const oversized = await rpc("tools/call", {
+        ...meta, name: "cj_search_products", arguments: { keywords: Array(300).fill("k") },
+      });
+      assert.equal(oversized.isError, true);
+      assert.match(oversized.content[0].text, /maximum of 250 elements/);
+    }
     assert.equal(stderr, "");
     child.stdin.end();
     await once(child, "exit");

@@ -36,6 +36,8 @@ export const exclusiveWebsiteIds = {
   path: ["websiteIds"], message: "Use websiteId or websiteIds, not both.",
 };
 
+const promotionDate = z.string().regex(/^\d{2}\/\d{2}\/\d{4}$/, "Expected MM/DD/YYYY");
+
 export const linksInput = z.object({
   websiteId: cjId.optional(),
   websiteIds: websiteIdsInput,
@@ -46,12 +48,21 @@ export const linksInput = z.object({
   targetedCountry: countryCode.optional().describe("Two-letter target country code."),
   language: textFilter,
   promotionType: textFilter,
+  promotionStartDate: promotionDate.optional().describe("Promotion start date in MM/DD/YYYY format. Requires promotionType."),
+  promotionEndDate: promotionDate.optional().describe("Promotion end date in MM/DD/YYYY format, or omit for any end date. Requires promotionType."),
+  lastUpdated: promotionDate.optional().describe("Only links updated since this MM/DD/YYYY date (inclusive)."),
+  eventName: textFilter.describe("Event or occurrence the link relates to, such as a holiday."),
   category: textFilter,
   allowDeepLinking: z.boolean().optional(),
+  crossDeviceOnly: z.boolean().optional(),
+  mobileAppDownload: z.boolean().optional(),
+  mobileOptimized: z.boolean().optional(),
   pageNumber: z.number().int().min(1).default(1),
   recordsPerPage: z.number().int().min(1).max(100).default(25),
   recordOffset: pageOffset.describe("Inspect another slice of the same link search page."),
-}).refine(input => !input.websiteId || !input.websiteIds, exclusiveWebsiteIds);
+}).refine(input => !input.websiteId || !input.websiteIds, exclusiveWebsiteIds)
+  .refine(input => (!input.promotionStartDate && !input.promotionEndDate) || input.promotionType !== undefined,
+    { path: ["promotionType"], message: "Promotion-type is required with promotion start/end dates." });
 
 const commissionRecord = z.looseObject({
   commissionId: cjId,
@@ -201,6 +212,10 @@ async function request(
   return Buffer.concat(chunks, size).toString("utf8");
 }
 
+export interface OutputOptions {
+  maxBytes?: number;
+}
+
 export function formatRows<T>(
   metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers" | "properties" | "propertyIds" | "terms",
   rows: T[], offset: number, limit: number, maxBytes: number = MAX_RESULT_BYTES,
@@ -267,7 +282,7 @@ export async function queryCj(endpoint: "commissions" | "products" | "properties
   return payload;
 }
 
-export async function getCommissions(input: z.infer<typeof commissionsInput>): Promise<Record<string, unknown>> {
+export async function getCommissions(input: z.infer<typeof commissionsInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
   let posting = windowBounds(input.sincePostingDate, input.beforePostingDate);
   const event = windowBounds(input.sinceEventDate, input.beforeEventDate);
   if (!posting && !event && !input.sinceCommissionId) {
@@ -324,7 +339,7 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
       netPubCommissionUsd: sumUsd(batch.records.map(record => record.pubCommissionAmountUsd)),
       netSaleAmountUsd: sumUsd(batch.records.map(record => record.saleAmountUsd)),
     },
-  }, "records", batch.records, input.recordOffset, input.recordLimit);
+  }, "records", batch.records, input.recordOffset, input.recordLimit, options?.maxBytes);
 }
 
 const linkFields = {
@@ -335,6 +350,10 @@ const linkFields = {
   promotionEndDate: "promotion-end-date", sevenDayEpc: "seven-day-epc", threeMonthEpc: "three-month-epc",
   targetedCountries: "targeted-countries", eventName: "event-name",
   saleCommission: "sale-commission", leadCommission: "lead-commission", allowDeepLinking: "allow-deep-linking",
+  category: "category", clickCommission: "click-commission",
+  creativeWidth: "creative-width", creativeHeight: "creative-height",
+  crossDeviceOnly: "cross-device-only", mobileOptimized: "mobile-optimized",
+  mobileAppDownload: "mobile-app-download", performanceIncentive: "performance-incentive",
 } as const;
 
 const xmlRoot = z.object({ "cj-api": z.record(z.string(), z.unknown()) });
@@ -434,28 +453,36 @@ async function fetchLinks(input: z.infer<typeof linksInput>, websiteId: string) 
     "targeted-country": input.targetedCountry,
     language: input.language,
     "promotion-type": input.promotionType,
+    "promotion-start-date": input.promotionStartDate,
+    "promotion-end-date": input.promotionEndDate,
+    "last-updated": input.lastUpdated,
+    "event-name": input.eventName,
     category: input.category,
     "allow-deep-linking": input.allowDeepLinking,
+    "cross-device-only": input.crossDeviceOnly,
+    "mobile-app-download": input.mobileAppDownload,
+    "mobile-optimized": input.mobileOptimized,
   };
   const { rows, metadata } = await readXmlPage("links", "link", params, input.recordsPerPage);
   const links = rows.map(item => ({
     ...Object.fromEntries(Object.entries(linkFields).map(([key, field]) => [key, stringValue(item[field])])),
     clickUrl: stringValue(item.clickUrl ?? item.clickURL),
     linkCodeHtml: htmlValue(item["link-code-html"]),
+    linkCodeJavascript: htmlValue(item["link-code-javascript"]),
     lastUpdated: stringValue(item["last-updated"] ?? item["link-updated"]),
   }));
   return { metadata, links };
 }
 
-export async function searchLinks(input: z.infer<typeof linksInput>): Promise<Record<string, unknown>> {
+export async function searchLinks(input: z.infer<typeof linksInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
   const ids = input.websiteIds ?? [input.websiteId ?? requiredId(process.env.CJ_WEBSITE_PID?.trim(), "CJ_WEBSITE_PID")];
   // reserveCall runs synchronously before each fetch, so parallel fan-out stays race-free.
   const pages = await Promise.all([...new Set(ids)].map(async pid => ({ pid, ...await fetchLinks(input, pid) })));
   if (pages.length === 1 && !input.websiteIds) {
     const { links, metadata, pid } = pages[0]!;
-    return formatRows({ ...metadata, attributedWebsitePid: pid }, "links", links, input.recordOffset, links.length);
+    return formatRows({ ...metadata, attributedWebsitePid: pid }, "links", links, input.recordOffset, links.length, options?.maxBytes);
   }
   const links = pages.flatMap(({ pid, links }) => links.map(link => ({ ...link, attributedWebsitePid: pid })));
   return formatRows({ propertyPages: pages.map(({ pid, metadata }) => ({ websiteId: pid, ...metadata })) },
-    "links", links, input.recordOffset, links.length);
+    "links", links, input.recordOffset, links.length, options?.maxBytes);
 }

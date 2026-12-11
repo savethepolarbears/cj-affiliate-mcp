@@ -1,11 +1,12 @@
 import * as z from "zod/v4";
-import { cjId, fail, formatRows, pageOffset, queryCj, requiredId, timestamp } from "./cj.js";
+import { cjId, fail, formatRows, pageOffset, queryCj, requiredId, timestamp, type OutputOptions } from "./cj.js";
 
 export const termsInput = z.object({
   publisherId: cjId.optional(),
   advertiserId: cjId.optional(),
   activeAfter: timestamp.optional(),
   activeBefore: timestamp.optional(),
+  includeSpecialTerms: z.boolean().default(false).describe("Include advertiser special terms (paid-search, coupon and bidding policies)."),
   limit: z.number().int().min(1).max(25).default(5).describe("Number of contracts to fetch."),
   offset: z.number().int().min(0).max(2_147_483_647).default(0),
   recordOffset: pageOffset.describe("Inspect more commission rates within the same contract page."),
@@ -21,6 +22,7 @@ const action = z.object({
   referralPeriod: z.unknown(),
   referralOccurrences: z.unknown(),
   lockingMethod: z.unknown(),
+  performanceIncentives: z.array(z.unknown()).optional(),
   commissions: z.array(commission),
 });
 const contract = z.object({
@@ -28,7 +30,11 @@ const contract = z.object({
   startTime: z.string().nullable(),
   endTime: z.string().nullable(),
   status: z.string(),
-  programTerms: z.object({ id: z.string(), name: z.string(), actionTerms: z.array(action) }),
+  programTerms: z.object({
+    id: z.string(), name: z.string(), isDefault: z.boolean().optional(),
+    specialTerms: z.object({ name: z.string().nullish(), body: z.string().nullish() }).nullish(),
+    actionTerms: z.array(action),
+  }),
 });
 const termsResult = z.object({
   data: z.object({
@@ -42,8 +48,8 @@ const termsResult = z.object({
   }),
 });
 
-export async function getProgramTerms(input: z.infer<typeof termsInput>): Promise<Record<string, unknown>> {
-  const { advertiserId, activeAfter, activeBefore, limit, offset, recordOffset } = input;
+export async function getProgramTerms(input: z.infer<typeof termsInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
+  const { advertiserId, activeAfter, activeBefore, includeSpecialTerms, limit, offset, recordOffset } = input;
   const publisherId = requiredId(input.publisherId ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
   const filters = Object.entries({ advertiserId, activeAfter, activeBefore })
     .filter(([, value]) => value !== undefined)
@@ -52,8 +58,11 @@ export async function getProgramTerms(input: z.infer<typeof termsInput>): Promis
     ", limit: " + limit + ", offset: " + offset +
     (filters.length ? ", filters: {" + filters.join(", ") + "}" : "") +
     ") { totalCount count resultList { advertiserId startTime endTime status " +
-    "programTerms { id name actionTerms { id actionTracker { id name type } referralPeriod referralOccurrences " +
-    "lockingMethod { type durationInDays } commissions { rank situation { id name } itemList { id name } " +
+    "programTerms { id name isDefault " + (includeSpecialTerms ? "specialTerms { name body } " : "") +
+    "actionTerms { id actionTracker { id name type } referralPeriod referralOccurrences " +
+    "lockingMethod { type durationInDays } " +
+    "performanceIncentives { currency reward { commissionType type value } threshold { type value currency } } " +
+    "commissions { rank situation { id name } itemList { id name } " +
     "promotionalProperties { id name } isViewThrough rate { type value currency } } } } } } } }";
   const parsed = termsResult.safeParse(await queryCj("terms", query));
   if (!parsed.success) fail("CJ returned invalid program terms.");
@@ -62,12 +71,16 @@ export async function getProgramTerms(input: z.infer<typeof termsInput>): Promis
     fail("CJ returned inconsistent program term pagination.");
   }
   const terms = resultList.flatMap<Record<string, unknown>>(({ programTerms, ...contract }) => {
-    const base = { ...contract, programTermsId: programTerms.id, programTermsName: programTerms.name };
+    const base = {
+      ...contract, programTermsId: programTerms.id, programTermsName: programTerms.name,
+      programTermsIsDefault: programTerms.isDefault ?? null,
+      ...(includeSpecialTerms ? { specialTerms: programTerms.specialTerms ?? null } : {}),
+    };
     if (!programTerms.actionTerms.length) return [{ ...base, action: null, commission: null }];
     return programTerms.actionTerms.flatMap(({ commissions, ...action }) =>
       (commissions.length ? commissions : [null]).map(commission => ({ ...base, action, commission })));
   });
   const nextOffset = count > 0 && offset + count < totalCount ? offset + count : null;
   return formatRows({ publisherId, totalCount, count, offset, limit, nextOffset, termRowCount: terms.length },
-    "terms", terms, recordOffset, terms.length);
+    "terms", terms, recordOffset, terms.length, options?.maxBytes);
 }

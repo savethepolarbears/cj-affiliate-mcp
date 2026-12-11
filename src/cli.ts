@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import * as z from "zod/v4";
-import { commissionsInput, getCommissions, linksInput, publicError, searchLinks } from "./cj.js";
+import { commissionsInput, getCommissions, linksInput, publicError, searchLinks, type OutputOptions } from "./cj.js";
 import { loadCjEnvironment, projectVersion } from "./config.js";
 import {
   advertisersInput, feedsInput, listProductFeeds, lookupAdvertisers, productsInput, searchProducts,
@@ -18,7 +18,7 @@ type Field = {
 };
 
 function command<S extends z.ZodObject>(
-  description: string, schema: S, run: (input: z.output<S>) => Promise<Record<string, unknown>>,
+  description: string, schema: S, run: (input: z.output<S>, options?: OutputOptions) => Promise<Record<string, unknown>>,
 ) {
   const properties = z.toJSONSchema(schema, { io: "input" }).properties ?? {};
   const fields: Field[] = Object.entries(properties).map(([key, property]) => {
@@ -35,7 +35,7 @@ function command<S extends z.ZodObject>(
   return {
     description,
     fields,
-    parse: (options: Record<string, unknown>) => {
+    parse: (options: Record<string, unknown>, maxBytes?: number) => {
       const input: Record<string, unknown> = {};
       for (const { key, flag, type } of fields) {
         const positive = options[flag];
@@ -55,7 +55,7 @@ function command<S extends z.ZodObject>(
         });
         return { error: issues.join("\n") };
       }
-      return { run: () => run(result.data) };
+      return { run: () => run(result.data, { maxBytes: maxBytes ?? Infinity }) };
     },
   };
 }
@@ -100,6 +100,7 @@ function help(name?: string, selected?: (typeof commands)[keyof typeof commands]
     selected.description,
     "",
     ...options,
+    "  --max-bytes <number>  Maximum output bytes (default: unlimited).",
     "  --pretty  Indent the JSON response.",
     "  --help, -h  Show this help.",
   ].join("\n") + "\n");
@@ -121,6 +122,7 @@ async function main([name, ...args]: string[]): Promise<void> {
   const options: NonNullable<ParseArgsConfig["options"]> = {
     help: { type: "boolean", short: "h" },
     pretty: { type: "boolean" },
+    "max-bytes": { type: "string" },
   };
   for (const { flag, type } of selected.fields) {
     options[flag] = type === "boolean" ? { type: "boolean" } : { type: "string", multiple: type === "array" };
@@ -135,7 +137,14 @@ async function main([name, ...args]: string[]): Promise<void> {
     return usageError((reason.endsWith(".") ? reason : reason + ".") + " Run cj " + name + " --help.");
   }
   if (values.help) return help(name, selected);
-  const parsed = selected.parse(values);
+  let maxBytes: number | undefined;
+  if (values["max-bytes"] !== undefined) {
+    maxBytes = parseNumber(values["max-bytes"]);
+    if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+      return usageError("--max-bytes must be a positive number. Run cj " + name + " --help.");
+    }
+  }
+  const parsed = selected.parse(values, maxBytes);
   if ("error" in parsed && parsed.error !== undefined) return usageError(parsed.error);
   try {
     loadCjEnvironment();

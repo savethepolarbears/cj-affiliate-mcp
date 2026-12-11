@@ -1,6 +1,7 @@
 import * as z from "zod/v4";
 import {
   cjId, countryCode, exclusiveWebsiteIds, fail, formatRows, pageOffset, queryCj, readXmlPage, requiredId, textFilter, websiteIdsInput, xmlRow,
+  type OutputOptions,
 } from "./cj.js";
 
 const MAX_OFFSET_WINDOW = 10_000;
@@ -26,9 +27,14 @@ export const productsInput = z.object({
   companyId: cjId.optional(),
   websiteId: cjId.optional(),
   websiteIds: websiteIdsInput,
+  vertical: z.enum(["shopping", "travel", "finance", "all"]).default("shopping")
+    .describe("Product vertical. shopping uses shoppingProducts, travel uses travelExperienceProducts, finance uses financeProducts, all uses the generic products query."),
   paginationMode: z.enum(["offset", "cursor"]).default("offset"),
   pageToken: z.string().min(1).max(4096).optional().describe("Use nextPageToken from a previous cursor-mode call."),
   includeLinkCode: z.boolean().default(true),
+  shopperId: z.string().max(64).regex(/^[A-Za-z0-9_.-]+$/, "Expected a CJ shopper (Sub-ID) value")
+    .refine(value => value !== "0", { message: "shopperId must not be 0." }).optional()
+    .describe("Shopper/Sub-ID passed to linkCode so conversions attribute to this campaign or page."),
   keywords: z.array(z.string().trim().min(1).max(120)).min(1).max(20).optional(),
   partnerIds: identifierList,
   adIds: identifierList,
@@ -50,8 +56,23 @@ export const productsInput = z.object({
   { path: ["websiteIds"], message: "websiteIds requires includeLinkCode." },
 ).refine(
   input => !(input.pageToken || input.paginationMode === "cursor") ||
-    (!input.offset && !input.gtin && !input.extraFields?.length && !input.websiteIds),
-  { path: ["paginationMode"], message: "Cursor mode requires a single PID and excludes offset, GTIN and Shopping extra fields." },
+    (!input.offset && !input.gtin && !input.websiteIds),
+  { path: ["paginationMode"], message: "Cursor mode requires a single PID and excludes offset and GTIN." },
+).refine(
+  input => !(input.pageToken || input.paginationMode === "cursor") ||
+    input.vertical === "shopping" || input.vertical === "all",
+  { path: ["paginationMode"], message: "Cursor pagination requires vertical shopping or all. Use offset mode for travel or finance." },
+).refine(
+  input => !input.gtin || input.vertical === "shopping",
+  { path: ["gtin"], message: "gtin is only available with vertical=shopping." },
+).refine(
+  input => !input.extraFields?.length || input.vertical === "shopping",
+  { path: ["extraFields"], message: "Shopping extra fields require vertical=shopping." },
+).refine(
+  input => input.vertical !== "finance" ||
+    (!input.currency && input.lowPrice === undefined && input.highPrice === undefined &&
+      !input.advertiserCountries && !input.serviceableAreas && !input.availability),
+  { path: ["vertical"], message: "Finance vertical does not support currency, price, advertiser-country, serviceable-area or availability filters." },
 );
 
 const propertyStatuses = ["ACTIVE", "ARCHIVED", "TERMINATED"] as const;
@@ -113,14 +134,14 @@ async function fetchPropertyPage(
   return { totalCount, count, nextOffset, properties };
 }
 
-export async function listPromotionalProperties(input: z.infer<typeof propertiesInput>): Promise<Record<string, unknown>> {
+export async function listPromotionalProperties(input: z.infer<typeof propertiesInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
   const publisherId = requiredId(input.publisherId ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
   const { all, search, offset, recordOffset } = input;
   const status = input.status ?? (all ? "ALL" : "ACTIVE");
   const limit = input.limit ?? (all ? 100 : 10);
   if (!all) {
     const { properties, ...metadata } = await fetchPropertyPage(publisherId, status, search, limit, offset);
-    return formatRows({ publisherId, ...metadata, offset, limit }, "properties", properties, recordOffset, limit);
+    return formatRows({ publisherId, ...metadata, offset, limit }, "properties", properties, recordOffset, limit, options?.maxBytes);
   }
   // CJ does not document what an omitted status returns, so ALL queries each status explicitly.
   // Pages within a status stay sequential (nextOffset depends on the previous page);
@@ -152,7 +173,7 @@ export async function listPromotionalProperties(input: z.infer<typeof properties
   if (ids.size !== totalCount) fail("CJ returned an incomplete property inventory. Retry the request.");
   const propertyIds = [...ids];
   return formatRows({ publisherId, status, count: ids.size, totalCount },
-    "propertyIds", propertyIds, recordOffset, propertyIds.length);
+    "propertyIds", propertyIds, recordOffset, propertyIds.length, options?.maxBytes);
 }
 
 export const advertisersInput = z.object({
@@ -176,7 +197,7 @@ const catalogResult = z.object({
 });
 
 async function catalogueQuery(
-  name: "productFeeds" | "shoppingProducts" | "products",
+  name: "productFeeds" | "shoppingProducts" | "travelExperienceProducts" | "financeProducts" | "products",
   args: Record<string, string | number | string[] | undefined>,
   selection: string,
   enums: { partnerStatus?: string; availability?: string } = {},
@@ -208,16 +229,16 @@ function pagination(totalCount: number, count: number, offset: number, limit: nu
   };
 }
 
-export async function listProductFeeds(input: z.infer<typeof feedsInput>): Promise<Record<string, unknown>> {
+export async function listProductFeeds(input: z.infer<typeof feedsInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
   const { offset, limit, partnerIds, recordOffset } = input;
   const companyId = requiredId(input.companyId ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
   const result = await catalogueQuery("productFeeds", { companyId, partnerIds, limit, offset },
     "adId feedName advertiserId advertiserName advertiserCountry productCount currency language sourceFeedType lastUpdated");
   return formatRows(pagination(result.totalCount, result.count, offset, limit),
-    "resultList", result.resultList, recordOffset, limit);
+    "resultList", result.resultList, recordOffset, limit, options?.maxBytes);
 }
 
-export async function searchProducts(input: z.infer<typeof productsInput>): Promise<Record<string, unknown>> {
+export async function searchProducts(input: z.infer<typeof productsInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
   const { offset, limit, lowPrice, highPrice, recordOffset } = input;
   const companyId = requiredId(input.companyId ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
   const configuredCid = process.env.CJ_PUBLISHER_CID?.trim();
@@ -231,14 +252,38 @@ export async function searchProducts(input: z.infer<typeof productsInput>): Prom
   // CJ allows only one PID per publisher request, so multi-PID searches stay one call
   // per PID; those independent calls run in parallel (reserveCall is synchronous).
   const pages = await Promise.all([...new Set(input.websiteIds ?? [pid])].map(async propertyId => {
-    const fields = [
-      "id catalogId title description advertiserId advertiserName advertiserCountry",
-      useCursor ? "" : "brand gtin imageLink availability",
-      "price { amount currency } salePrice { amount currency }",
-      ...new Set(input.extraFields),
-    ];
-    if (propertyId !== null) fields.push("linkCode(pid: " + JSON.stringify(propertyId) + ") { clickUrl }");
-    const result = await catalogueQuery(useCursor ? "products" : "shoppingProducts", {
+    const root = useCursor || input.vertical === "all" ? "products"
+      : input.vertical === "travel" ? "travelExperienceProducts"
+        : input.vertical === "finance" ? "financeProducts" : "shoppingProducts";
+    const commonFields = "id catalogId title description advertiserId advertiserName advertiserCountry " +
+      "brand imageLink price { amount currency } salePrice { amount currency } link lastUpdated adId";
+    let fields: string[];
+    if (root === "shoppingProducts") {
+      fields = [
+        "id catalogId title description advertiserId advertiserName advertiserCountry",
+        "brand gtin imageLink availability",
+        "price { amount currency } salePrice { amount currency }",
+        ...new Set(input.extraFields),
+      ];
+    } else if (root === "financeProducts") {
+      // FinanceProduct has no price/catalogId; card fields live on the CreditCard fragment.
+      fields = [
+        "id title description advertiserId advertiserName adId imageLink destinationUrl lastUpdated promotionType",
+        "... on CreditCard { creditRating marketingCopy cardType }",
+      ];
+    } else if (useCursor && input.vertical === "shopping") {
+      fields = [
+        commonFields,
+        "... on Shopping { gtin availability" + [...new Set(input.extraFields)].map(field => " " + field).join("") + " }",
+      ];
+    } else {
+      fields = [commonFields];
+    }
+    if (propertyId !== null) {
+      const shopperArg = input.shopperId ? ", shopperId: " + JSON.stringify(input.shopperId) : "";
+      fields.push("linkCode(pid: " + JSON.stringify(propertyId) + shopperArg + ") { clickUrl }");
+    }
+    const result = await catalogueQuery(root, {
       companyId, offset: useCursor ? undefined : offset, page: input.pageToken,
       limit, lowPrice, highPrice, currency: input.currency,
       keywords: input.keywords, partnerIds: input.partnerIds, adIds: input.adIds,
@@ -255,11 +300,11 @@ export async function searchProducts(input: z.infer<typeof productsInput>): Prom
   if (!input.websiteIds) {
     const page = pages[0]!;
     return formatRows({ ...page.metadata, attributedWebsitePid: page.pid },
-      "products", page.products, recordOffset, limit);
+      "products", page.products, recordOffset, limit, options?.maxBytes);
   }
   const products = pages.flatMap(page => page.products.map(product => ({ ...product, attributedWebsitePid: page.pid })));
   return formatRows({ propertyPages: pages.map(page => ({ websiteId: page.pid, ...page.metadata })) },
-    "products", products, recordOffset, products.length);
+    "products", products, recordOffset, products.length, options?.maxBytes);
 }
 
 function xmlObject(value: unknown) {
@@ -315,7 +360,7 @@ function normaliseAdvertiser(advertiser: Record<string, unknown>) {
   };
 }
 
-export async function lookupAdvertisers(input: z.infer<typeof advertisersInput>): Promise<Record<string, unknown>> {
+export async function lookupAdvertisers(input: z.infer<typeof advertisersInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
   const { advertiserName, keywords, pageNumber, recordsPerPage, recordOffset } = input;
   const requestorCid = requiredId(input.requestorCid ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
   // mobile-tracking-certified alone is not a CJ selector: it needs advertiser-ids
@@ -331,5 +376,5 @@ export async function lookupAdvertisers(input: z.infer<typeof advertisersInput>)
     "page-number": pageNumber,
     "records-per-page": recordsPerPage,
   }, recordsPerPage, ["actions.action", "actions.action.commission.itemlist", "link-types.link-type"]);
-  return formatRows(metadata, "advertisers", rows.map(normaliseAdvertiser), recordOffset, recordsPerPage);
+  return formatRows(metadata, "advertisers", rows.map(normaliseAdvertiser), recordOffset, recordsPerPage, options?.maxBytes);
 }

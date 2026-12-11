@@ -198,6 +198,44 @@ test("formatRows counts oversized rows and keeps the byte budget exact", () => {
   assert.throws(() => formatRows({}, "records", rows, 0, 1, -5), /maxBytes/);
 });
 
+test("passes Link Search event, promotion-date and mobile filters and maps the extra response fields", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.redirect, "error");
+    assert.equal(url.searchParams.get("event-name"), "Holiday Sale");
+    assert.equal(url.searchParams.get("promotion-type"), "coupon");
+    assert.equal(url.searchParams.get("promotion-start-date"), "01/01/2026");
+    assert.equal(url.searchParams.get("promotion-end-date"), "12/31/2026");
+    assert.equal(url.searchParams.get("last-updated"), "06/01/2026");
+    assert.equal(url.searchParams.get("cross-device-only"), "true");
+    assert.equal(url.searchParams.get("mobile-optimized"), "false");
+    return new Response(xml('<link><link-id>0007</link-id><category>Electronics</category>' +
+      '<click-commission>0.25</click-commission><creative-width>300</creative-width>' +
+      '<link-code-javascript><form>track</form></link-code-javascript></link>'));
+  });
+  const result = await links({ eventName: "Holiday Sale", promotionType: "coupon",
+    promotionStartDate: "01/01/2026", promotionEndDate: "12/31/2026", lastUpdated: "06/01/2026",
+    crossDeviceOnly: true, mobileOptimized: false });
+  assert.equal(result.links[0].category, "Electronics");
+  assert.equal(result.links[0].clickCommission, "0.25");
+  assert.equal(result.links[0].creativeWidth, "300");
+  assert.equal(result.links[0].linkCodeJavascript, "<form>track</form>");
+  assert.equal(fetch.mock.callCount(), 1);
+  await assert.rejects(async () => links({ promotionStartDate: "01/01/2026" }), /required with promotion/);
+  await assert.rejects(async () => links({ promotionType: "coupon", promotionStartDate: "2026-01-01" }));
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("unlimited maxBytes returns every requested row", async t => {
+  const rows = Array.from({ length: 50 }, (_, index) => ({
+    ...record(String(index + 100), "0.000001", null), advertiserName: "a".repeat(210),
+  }));
+  t.mock.method(globalThis, "fetch", async () => batch(rows));
+  const output = await getCommissions(commissionsInput.parse({ recordLimit: 50 }), { maxBytes: Infinity });
+  assert.equal(output.records.length, 50);
+  assert.equal(output.nextRowOffset, null);
+  assert.ok(Buffer.byteLength(JSON.stringify(output)) > 7_500);
+});
+
 test("fans out multi-PID link searches in parallel and merges attribution", async t => {
   let active = 0;
   let maxActive = 0;
