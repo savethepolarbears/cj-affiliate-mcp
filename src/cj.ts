@@ -7,9 +7,9 @@ const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const MICROS = 1_000_000n;
 export const cjId = z.string().regex(/^\d{1,32}$/, "Expected a numeric CJ ID");
 const timestamp = z.iso.datetime({ precision: 0 });
-const pageOffset = z.number().int().min(0).max(10_000).default(0);
+export const pageOffset = z.number().int().min(0).max(10_000).default(0);
 const money = z.string().regex(/^-?\d{1,36}(?:\.\d{1,6}0*)?$/);
-const textFilter = z.string().trim().min(1).max(250).optional();
+export const textFilter = z.string().trim().min(1).max(250).optional();
 
 export const commissionsInput = z.object({
   publisherIds: z.array(cjId).min(1).max(50).optional(),
@@ -59,7 +59,7 @@ const commissionBatch = z.object({
 
 class CjError extends Error {}
 
-function fail(message: string): never {
+export function fail(message: string): never {
   throw new CjError(message);
 }
 
@@ -67,7 +67,7 @@ export function publicError(error: unknown): string {
   return error instanceof CjError ? error.message : "CJ request failed unexpectedly.";
 }
 
-function requiredId(value: string | undefined, envName: string): string {
+export function requiredId(value: string | undefined, envName: string): string {
   const parsed = cjId.safeParse(value);
   if (!parsed.success) fail("Pass a numeric account/property ID or set " + envName + ".");
   return parsed.data;
@@ -99,20 +99,33 @@ function sumUsd(records: readonly (string | null)[]): string {
   return (total < 0n ? "-" : "") + String(magnitude / MICROS) + "." + fraction;
 }
 
-const callTimes = { commissions: [] as number[], links: [] as number[] };
+const endpoints = {
+  commissions: { url: "https://commissions.api.cj.com/query", window: 300_000, calls: 200, times: [] as number[] },
+  products: { url: "https://ads.api.cj.com/query" },
+  links: { url: "https://link-search.api.cj.com/v2/link-search", window: 60_000, calls: 25, times: [] as number[] },
+  advertisers: { url: "https://advertiser-lookup.api.cj.com/v2/advertiser-lookup", window: 60_000, calls: 25, times: [] as number[] },
+};
 
-async function request(endpoint: keyof typeof callTimes, url: URL, options?: RequestInit): Promise<string> {
+function reserveCall(endpoint: (typeof endpoints)[keyof typeof endpoints]) {
+  if (!("times" in endpoint)) return;
+  const now = Date.now();
+  const { times, window, calls } = endpoint;
+  while (times[0] !== undefined && times[0] <= now - window) times.shift();
+  if (times.length >= calls) fail("Local CJ request budget exhausted. Retry after the rate-limit window.");
+  times.push(now);
+}
+
+async function request(
+  endpoint: keyof typeof endpoints, options?: RequestInit, params?: Record<string, string | number | boolean | undefined>,
+): Promise<string> {
   const token = process.env.CJ_PERSONAL_ACCESS_TOKEN?.trim();
   if (!token) fail("Set CJ_PERSONAL_ACCESS_TOKEN in the local .env or client environment.");
-
-  const times = callTimes[endpoint];
-  const now = Date.now();
-  const window = endpoint === "commissions" ? 300_000 : 60_000;
-  while (times[0] !== undefined && times[0] <= now - window) times.shift();
-  if (times.length >= (endpoint === "commissions" ? 200 : 25)) {
-    fail("Local CJ request budget exhausted. Retry after the rate-limit window.");
+  const config = endpoints[endpoint];
+  reserveCall(config);
+  const url = new URL(config.url);
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value !== undefined) url.searchParams.set(key, String(value));
   }
-  times.push(now);
 
   const headers = new Headers(options?.headers);
   headers.set("Authorization", "Bearer " + token);
@@ -141,8 +154,8 @@ async function request(endpoint: keyof typeof callTimes, url: URL, options?: Req
   return Buffer.concat(chunks, size).toString("utf8");
 }
 
-function formatRows<T>(
-  metadata: Record<string, unknown>, key: "records" | "links",
+export function formatRows<T>(
+  metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers",
   rows: T[], offset: number, limit: number,
 ): string {
   const output = {
@@ -167,6 +180,24 @@ function formatRows<T>(
   return JSON.stringify(output);
 }
 
+export async function queryCj(endpoint: "commissions" | "products", query: string): Promise<unknown> {
+  const raw = await request(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    return fail("CJ GraphQL returned invalid JSON.");
+  }
+  if (z.object({ errors: z.array(z.unknown()).min(1) }).safeParse(payload).success) {
+    fail("CJ returned GraphQL errors. Verify the request and publisher access.");
+  }
+  return payload;
+}
+
 export async function getCommissions(input: z.infer<typeof commissionsInput>): Promise<string> {
   const posting = windowBounds(input.sincePostingDate, input.beforePostingDate);
   const event = windowBounds(input.sinceEventDate, input.beforeEventDate);
@@ -189,21 +220,7 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
     "commissionId orderId original actionStatus actionType actionTrackerId actionTrackerName aid advertiserId " +
     "advertiserName websiteId websiteName eventDate postingDate lockingDate pubCommissionAmountUsd saleAmountUsd " +
     items + " } } }";
-  const raw = await request("commissions", new URL("https://commissions.api.cj.com/query"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ query }),
-  });
-  let payload: unknown;
-  try {
-    payload = JSON.parse(raw);
-  } catch {
-    return fail("CJ Commission Detail returned invalid JSON.");
-  }
-  if (z.object({ errors: z.array(z.unknown()).min(1) }).safeParse(payload).success) {
-    fail("CJ returned GraphQL errors. Verify the request and publisher access.");
-  }
-  const parsed = commissionBatch.safeParse(payload);
+  const parsed = commissionBatch.safeParse(await queryCj("commissions", query));
   if (!parsed.success) fail("CJ returned invalid commission data, including unsupported decimal precision or missing fields.");
   const batch = parsed.data.data.publisherCommissions;
   if (!batch.payloadComplete && (!batch.maxCommissionId ||
@@ -223,13 +240,21 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
   }, "records", batch.records, input.recordOffset, input.recordLimit);
 }
 
+const repeatable = new Set([
+  "cj-api.links.link",
+  "cj-api.advertisers.advertiser",
+  "cj-api.advertisers.advertiser.actions.action",
+  "cj-api.advertisers.advertiser.actions.action.commission.itemlist",
+  "cj-api.advertisers.advertiser.link-types.link-type",
+]);
+
 const parser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: "",
   parseTagValue: false,
   processEntities: true,
   stopNodes: ["*.link-code-html", "*.link-code-javascript", "*.ad-content"],
-  isArray: (_, path) => path === "cj-api.links.link",
+  isArray: (_, path) => typeof path === "string" && repeatable.has(path),
 });
 
 const linkFields = {
@@ -241,17 +266,30 @@ const linkFields = {
   saleCommission: "sale-commission", leadCommission: "lead-commission", allowDeepLinking: "allow-deep-linking",
 } as const;
 
-const linkResults = z.object({
-  "cj-api": z.object({
-    "error-message": z.unknown().optional(),
-    links: z.object({
-      "total-matched": z.coerce.number().int().nonnegative(),
-      "records-returned": z.coerce.number().int().nonnegative().max(100),
-      "page-number": z.coerce.number().int().positive(),
-      link: z.array(z.record(z.string(), z.unknown())).max(100).default([]),
-    }).optional(),
-  }),
-});
+const xmlRoot = z.object({ "cj-api": z.record(z.string(), z.unknown()) });
+
+export async function readXml(
+  endpoint: "links" | "advertisers", params: Record<string, string | number | boolean | undefined>,
+): Promise<Record<string, unknown>> {
+  const xml = await request(endpoint, { headers: { Accept: "application/xml" } }, params);
+  if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) fail("CJ XML contained a prohibited declaration.");
+  if (XMLValidator.validate(xml) !== true) fail("CJ returned invalid XML.");
+  const parsed = xmlRoot.safeParse(parser.parse(xml));
+  if (!parsed.success) fail("CJ returned an unexpected XML response.");
+  const root = parsed.data["cj-api"];
+  if (root["error-message"] !== undefined) fail("CJ returned an API error. Verify account access and filters.");
+  return root;
+}
+
+const xmlCount = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative());
+export const xmlRow = z.record(z.string(), z.unknown());
+const blockFields = {
+  "total-matched": xmlCount,
+  "records-returned": xmlCount,
+  "page-number": xmlCount.pipe(z.number().positive()),
+};
+export const advertiserPage = z.object({ ...blockFields, advertiser: z.array(xmlRow).max(100).default([]) });
+const linkPage = z.object({ ...blockFields, link: z.array(xmlRow).max(100).default([]) });
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
@@ -270,7 +308,6 @@ function htmlValue(value: unknown): string | null {
 
 export async function searchLinks(input: z.infer<typeof linksInput>): Promise<string> {
   const websiteId = input.websiteId ?? requiredId(process.env.CJ_WEBSITE_PID?.trim(), "CJ_WEBSITE_PID");
-  const url = new URL("https://link-search.api.cj.com/v2/link-search");
   const params = {
     "website-id": websiteId,
     "advertiser-ids": input.advertiserIds.toLowerCase(),
@@ -282,19 +319,12 @@ export async function searchLinks(input: z.infer<typeof linksInput>): Promise<st
     category: input.category,
     "allow-deep-linking": input.allowDeepLinking,
   };
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined) url.searchParams.set(key, String(value));
+  const root = await readXml("links", params);
+  const parsed = linkPage.safeParse(root.links);
+  if (!parsed.success || parsed.data.link.length !== parsed.data["records-returned"]) {
+    fail("CJ Link Search returned inconsistent pagination metadata.");
   }
-
-  const xml = await request("links", url, { headers: { Accept: "application/xml" } });
-  if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) fail("CJ XML contained a prohibited declaration.");
-  if (XMLValidator.validate(xml) !== true) fail("CJ Link Search returned invalid XML.");
-  const parsed = linkResults.safeParse(parser.parse(xml));
-  if (!parsed.success) fail("CJ Link Search returned an unexpected XML response.");
-  const root = parsed.data["cj-api"];
-  if (root["error-message"] !== undefined) fail("CJ Link Search returned an API error. Verify account access and filters.");
-  const page = root.links;
-  if (!page || page.link.length !== page["records-returned"]) fail("CJ Link Search returned inconsistent pagination metadata.");
+  const page = parsed.data;
   const links = page.link.map(item => ({
     ...Object.fromEntries(Object.entries(linkFields).map(([key, field]) => [key, stringValue(item[field])])),
     clickUrl: stringValue(item.clickUrl ?? item.clickURL),

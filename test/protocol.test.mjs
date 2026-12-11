@@ -41,7 +41,9 @@ for (const modern of [true, false]) {
     }
     const result = await rpc("tools/list", meta);
     if (modern) assert.equal(result.resultType, "complete");
-    assert.deepEqual(result.tools.map(tool => tool.name).sort(), ["cj_get_commissions", "cj_search_links"]);
+    assert.deepEqual(result.tools.map(tool => tool.name).sort(), [
+      "cj_get_commissions", "cj_list_product_feeds", "cj_lookup_advertisers", "cj_search_links", "cj_search_products",
+    ]);
     for (const tool of result.tools) {
       assert.deepEqual(tool.annotations, { readOnlyHint: true, openWorldHint: true });
     }
@@ -61,7 +63,7 @@ test("loads the project .env from an unrelated working directory", { timeout: 80
   t.after(() => rm(project, { recursive: true, force: true }));
   await cp(join(root, "dist"), join(project, "dist"), { recursive: true });
   await symlink(join(root, "node_modules"), join(project, "node_modules"), "dir");
-  await writeFile(join(project, "package.json"), '{"type":"module"}');
+  await cp(join(root, "package.json"), join(project, "package.json"));
   await writeFile(join(project, ".env"), "CJ_PUBLISHER_CID=991\nCJ_PERSONAL_ACCESS_TOKEN=synthetic-stdio\n", { mode: 0o600 });
   const mock = join(project, "mock.mjs");
   await writeFile(mock, `
