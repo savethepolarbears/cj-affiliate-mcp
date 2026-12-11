@@ -62,6 +62,25 @@ test("Claude Code, Codex, Antigravity, and OpenCode manifests wire the same root
   assert.equal(readJson(".agents/skills.json").entries[0].path, "skills");
 });
 
+test("Official MCP Registry server.json matches package.json metadata and schema constraints", () => {
+  const server = readJson("server.json");
+  assert.equal(server.$schema, "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json");
+  assert.equal(server.name, pkg.mcpName);
+  assert.equal(server.version, pkg.version);
+  assert.ok(server.description.length > 0 && server.description.length <= 100, "server.json description <= 100 chars");
+  assert.equal(server.repository?.source, "github");
+  assert.equal(server.repository?.url, "https://github.com/savethepolarbears/cj-affiliate-mcp");
+  assert.equal(Array.isArray(server.packages) && server.packages.length, 1);
+  const npmPkg = server.packages[0];
+  assert.equal(npmPkg.registryType, "npm");
+  assert.equal(npmPkg.identifier, pkg.name);
+  assert.equal(npmPkg.version, pkg.version);
+  assert.equal(npmPkg.transport?.type, "stdio");
+  const tokenEnv = npmPkg.environmentVariables?.find(entry => entry.name === "CJ_PERSONAL_ACCESS_TOKEN");
+  assert.equal(tokenEnv?.isRequired, true);
+  assert.equal(tokenEnv?.isSecret, true);
+});
+
 function parseFrontmatter(text) {
   const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(match, "SKILL.md starts with YAML frontmatter");

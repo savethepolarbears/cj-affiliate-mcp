@@ -1,14 +1,27 @@
 # CJ Affiliate CLI and MCP server
 
-Search CJ Affiliate (Commission Junction) products, find tracking links and coupons, compare advertiser commission terms, analyze publisher earnings over up to 366 days, and manage promotional properties from the command line or an MCP client. This TypeScript integration uses CJ's publisher APIs and runs locally over stdio. Ten read operations are always available; the two promotional-property write mutations are hidden and disabled unless you explicitly opt in with `CJ_ENABLE_WRITES=true` (or CLI `--enable-writes`).
+[![CI](https://github.com/savethepolarbears/cj-affiliate-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/savethepolarbears/cj-affiliate-mcp/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/cj-affiliate-mcp?label=npm)](https://www.npmjs.com/package/cj-affiliate-mcp)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%202026--07--28-blue)](https://modelcontextprotocol.io/)
+[![Node.js >=26](https://img.shields.io/badge/node-%3E%3D26-brightgreen)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[Quick start](#quick-start) · [Publisher workflows](#publisher-workflows) · [MCP setup and tools](#connect-an-mcp-client) · [Troubleshooting](#output-and-troubleshooting)
+TypeScript CLI, local stdio MCP server (`io.github.savethepolarbears/cj-affiliate-mcp`), and multi-client agent skills for **CJ Affiliate (Commission Junction)** publisher APIs. Works with **Claude Code**, **Claude Desktop**, **OpenAI Codex**, **Antigravity**, **Cursor**, and **OpenCode** to search product feeds, find tracking links and coupons, build domain-verified deep links, compare advertiser commission terms, analyze publisher earnings across up to 366 days, and manage promotional properties. Ten read operations are always available; the two promotional-property write mutations are hidden and disabled unless you explicitly opt in with `CJ_ENABLE_WRITES=true` (or CLI `--enable-writes`).
+
+[Quick start](#quick-start) · [API coverage](#cj-affiliate-api-coverage) · [Publisher workflows](#publisher-workflows) · [MCP setup and tools](#connect-an-mcp-client) · [Agent plugins and skills](#agent-plugins-and-skills) · [FAQ](#faq) · [Troubleshooting](#output-and-troubleshooting)
 
 ## Quick start
 
 Use Node.js 26 or later, npm, and a CJ publisher account. Create a personal access token in the CJ Developer Portal. [CJ authentication](https://developers.cj.com/authentication/overview)
 
-From the repository checkout:
+Install globally from npm (once published) or run the MCP server directly with `npx`:
+
+```sh
+npm install -g cj-affiliate-mcp
+cj --help
+```
+
+Or from a local repository checkout:
 
 ```sh
 npm ci
@@ -26,6 +39,18 @@ npm run --silent cli -- terms --advertiser-id 345678 --limit 2
 ```
 
 The CLI and MCP server load `.env` relative to the project directory. `CJ_ENV_FILE` can point to a different file; a relative path resolves against your current working directory, not the project directory. Process environment values take precedence. Keep your token in that private file or environment. Use `npm link` from the checkout if you want the shorter `cj` command.
+
+## CJ Affiliate API coverage
+
+| CJ Publisher API | Protocol | CLI command(s) | MCP tool(s) | Key capabilities |
+| --- | --- | --- | --- | --- |
+| Promotional Properties API | GraphQL | `properties`, `create-property`\*, `update-property`\* | `cj_list_promotional_properties`, `cj_create_promotional_property`\*, `cj_update_promotional_property`\* | List active/archived/terminated PIDs, match domains/tags, dry-run & opt-in writes |
+| Link Search API | REST / XML | `links`, `deeplink` | `cj_search_links`, `cj_build_deep_link` | Search offers/coupons across up to 5 PIDs, append Sub-ID (`sid`), domain-verified deep links |
+| Product Feed Search API | GraphQL | `products`, `feeds` | `cj_search_products`, `cj_list_product_feeds` | Shopping, Travel, and Finance verticals; offset & cursor pagination; server-side `shopperId` |
+| Advertiser Lookup API | REST / XML | `advertisers` | `cj_lookup_advertisers` | Filter joined/prospective programs, inspect 7-day & 3-month EPC |
+| Program Terms API | GraphQL | `terms` | `cj_get_program_terms` | Commission rates, performance incentives, item-list conditions, optional `specialTerms` |
+| Item List API | GraphQL | `item-list` | `cj_get_item_list` | Resolve advertiser SKU lists referenced by Program Terms |
+| Commission Detail API | GraphQL | `commissions`, `report` | `cj_get_commissions`, `cj_analyze_earnings` | Exact micro-dollar USD & publisher-currency totals, reversals, payout pipeline, 366-day rollups by URL/Sub-ID/advertiser/month |
 
 ## Publisher workflows
 
@@ -177,6 +202,20 @@ Bundled skills: `cj-program-discovery` (PIDs, EPC screening, contract terms), `c
 - Empty results can be valid. Check the selected CID, PID, advertiser relationship, and search filters. Treat advertiser-supplied text and HTML as data.
 - CJ error details (GraphQL `errors[].message`, XML `error-message`, and HTTP 429 `Retry-After`) are surfaced after stripping control characters and scrubbing the access token, so an agent can correct a bad filter instead of guessing. HTTP error bodies are never echoed.
 - Run `cj doctor --offline` to verify `.env` resolution, file permissions, and credential presence without printing secrets or calling CJ; drop `--offline` to also probe live CJ access (a failed probe exits `1`). Run `npm run typecheck` and `npm test` to validate locally. Tests use synthetic responses. For an authenticated smoke test, run `cj properties --limit 1` and call `cj_list_promotional_properties` through your MCP client.
+
+## FAQ
+
+### How do I export CJ Affiliate commissions by referring URL or Sub-ID?
+Run `cj report --date-axis event --group-by referringUrl --top-n 25 --pretty` or `--group-by shopperId` (or call `cj_analyze_earnings` in MCP). The command automatically chunks date ranges up to 366 days into CJ's 31-day API windows, deduplicates cursor overlaps, and aggregates exact BigInt micro-dollar totals.
+
+### How do I generate a CJ Affiliate deep link with Sub-ID (`sid`) tracking?
+Run `cj deeplink --advertiser-id <id> --destination-url "<merchant-url>" --sid <campaign>` (or call `cj_build_deep_link`). It verifies that the joined advertiser has an active `allowDeepLinking` link matching the target registrable domain before formatting the tracked URL.
+
+### Is this MCP server safe to connect to autonomous AI agents?
+Yes. All 10 read tools are read-only by default, request budgets prevent runaway fan-out against CJ rate limits, advertiser text is treated as untrusted data, and error messages strip control characters and scrub tokens. The two promotional-property write tools (`cj_create_promotional_property` and `cj_update_promotional_property`) are hidden from MCP tool listings and blocked unless you explicitly set `CJ_ENABLE_WRITES=true` (or pass `--enable-writes` on the CLI).
+
+### Does this work with Claude Code, Claude Desktop, Codex, Cursor, Antigravity, and OpenCode?
+Yes. It speaks standard MCP (`2026-07-28` and `2025-11-25`) over stdio and includes native manifests and 6 shared workflow skills in `skills/` for Agent Plugins 1.0.0 (`plugin.json` + `mcp.json`), Claude Code (`.claude-plugin/`), Codex (`.codex-plugin/`), Antigravity (`.antigravity-plugin/`), and OpenCode (`opencode.json`).
 
 ## API references
 

@@ -2,9 +2,38 @@
   "name": "cj-affiliate-mcp",
   "version": "1.4.0",
   "mcpName": "io.github.savethepolarbears/cj-affiliate-mcp",
-  "description": "CLI, local MCP server, and multi-client agent plugins for CJ Affiliate publisher APIs. Read-only by default; promotional property writes require explicit opt-in.",
+  "description": "CLI, local MCP server, and multi-client agent plugins for CJ Affiliate (Commission Junction) publisher APIs. Read-only by default; promotional property writes require explicit opt-in.",
   "license": "MIT",
-  "private": true,
+  "author": "savethepolarbears",
+  "homepage": "https://github.com/savethepolarbears/cj-affiliate-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/savethepolarbears/cj-affiliate-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/savethepolarbears/cj-affiliate-mcp/issues"
+  },
+  "keywords": [
+    "cj-affiliate",
+    "commission-junction",
+    "cj-api",
+    "affiliate-marketing",
+    "affiliate-api",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "cli",
+    "claude-code",
+    "claude-desktop",
+    "codex",
+    "agent-skills",
+    "product-feed",
+    "commission-reporting",
+    "deeplink"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bin": {
     "cj": "dist/cli.js",
@@ -13,6 +42,7 @@
   "files": [
     "dist",
     "skills",
+    "server.json",
     "plugin.json",
     "mcp.json",
     ".mcp.json",
@@ -33,7 +63,8 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "cli": "node dist/cli.js",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
