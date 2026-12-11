@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commissionsInput, formatRows, getCommissions, linksInput, requiredId, sanitizeDetail, searchLinks } from "../dist/cj.js";
+import { commissionsInput, formatRows, getCommissions, linksInput, requiredId, sanitizeDetail, searchLinks, sidInput, withSid } from "../dist/cj.js";
 
 process.env.CJ_PERSONAL_ACCESS_TOKEN = "synthetic-fixture";
 process.env.CJ_PUBLISHER_CID = "101";
@@ -273,4 +273,23 @@ test("returns replayable commission date bounds for cursor and row pagination", 
   assert.equal(Date.parse(beforePostingDate) - Date.parse(sincePostingDate), 86_400_000);
   await commission({ sincePostingDate, beforePostingDate, recordOffset: 1 });
   assert.equal(fetch.mock.calls[0].arguments[1].body, fetch.mock.calls[1].arguments[1].body);
+});
+
+test("appends a validated sid to link clickUrls and replaces an existing sid", async t => {
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(xml('<link><link-id>0007</link-id><clickURL>https://example.test/click-202-7?sid=old</clickURL></link>')));
+  const result = await links({ sid: "camp-1" });
+  assert.equal(result.links[0].clickUrl, "https://example.test/click-202-7?sid=camp-1");
+  assert.equal(withSid("https://example.test/click-202-7", "camp-1"), "https://example.test/click-202-7?sid=camp-1");
+  assert.equal(withSid("not a url", "camp-1"), "not a url");
+  assert.equal(withSid(null, "camp-1"), null);
+});
+
+test("rejects sid 0 and unsafe characters before any fetch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(xml("", 0)));
+  await assert.rejects(async () => links({ sid: "0" }), /must not be 0/);
+  await assert.rejects(async () => links({ sid: "bad id!" }));
+  await assert.rejects(async () => links({ sid: "x".repeat(65) }));
+  assert.equal(sidInput.safeParse("camp_1.2").success, true);
+  assert.equal(fetch.mock.callCount(), 0);
 });
