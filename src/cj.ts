@@ -112,15 +112,15 @@ function sumUsd(records: readonly (string | null)[]): string {
 
 const endpoints = {
   commissions: { url: "https://commissions.api.cj.com/query", window: 300_000, calls: 200, times: [] as number[] },
-  terms: { url: "https://programs.api.cj.com/query" },
-  properties: { url: "https://accounts.api.cj.com/graphql" },
-  products: { url: "https://ads.api.cj.com/query" },
+  // CJ publishes no call limit for terms or properties; these local budgets cap agent fan-out.
+  terms: { url: "https://programs.api.cj.com/query", window: 60_000, calls: 30, times: [] as number[] },
+  properties: { url: "https://accounts.api.cj.com/graphql", window: 60_000, calls: 120, times: [] as number[] },
+  products: { url: "https://ads.api.cj.com/query", window: 300_000, calls: 500, times: [] as number[] },
   links: { url: "https://link-search.api.cj.com/v2/link-search", window: 60_000, calls: 25, times: [] as number[] },
   advertisers: { url: "https://advertiser-lookup.api.cj.com/v2/advertiser-lookup", window: 60_000, calls: 25, times: [] as number[] },
 };
 
 function reserveCall(endpoint: (typeof endpoints)[keyof typeof endpoints]) {
-  if (!("times" in endpoint)) return;
   const now = Date.now();
   const { times, window, calls } = endpoint;
   while (times[0] !== undefined && times[0] <= now - window) times.shift();
@@ -168,7 +168,7 @@ async function request(
 }
 
 export function formatRows<T>(
-  metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers" | "properties" | "terms",
+  metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers" | "properties" | "propertyIds" | "terms",
   rows: T[], offset: number, limit: number,
 ): Record<string, unknown> {
   const output = {

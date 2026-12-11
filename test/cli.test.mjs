@@ -87,24 +87,20 @@ test("CJ CLI shares project env, query handling and JSON output for all seven co
         query.split("{").length !== query.split("}").length) {
       return Promise.resolve(new Response(null, { status: 400 }));
     }
-    if (url.hostname === "accounts.api.cj.com" && !query.includes("status: ACTIVE")) {
+    if (url.hostname === "accounts.api.cj.com") {
+      const status = /status: (\w+)/.exec(query)?.[1];
       const offset = Number(/offset: (\d+)/.exec(query)[1]);
+      const limit = Number(/limit: (\d+)/.exec(query)[1]);
       const properties = [
-        { id: "992", publisherId: "991", status: "ACTIVE" },
-        { id: "993", publisherId: "991", status: "ARCHIVED" },
-        { id: "994", publisherId: "991", status: "TERMINATED" },
-      ];
+        { id: "992", publisherId: "991", status: "ACTIVE", name: "Example Website", isPrimary: true },
+        { id: "995", publisherId: "991", status: "ACTIVE", name: "Example", isPrimary: false },
+        { id: "993", publisherId: "991", status: "ARCHIVED", name: "Example", isPrimary: false },
+        { id: "994", publisherId: "991", status: "TERMINATED", name: "Example", isPrimary: false },
+      ].filter(property => !status || property.status === status);
       return Promise.resolve(Response.json({ data: { promotionalProperties: {
-        totalCount: 3, resultList: properties.slice(offset, offset + 1).map(property => ({
-          ...property, name: "Example", isPrimary: false, propertyTypeDetails: { type: "WEBSITE" },
+        totalCount: properties.length, resultList: properties.slice(offset, offset + limit).map(property => ({
+          ...property, propertyTypeDetails: { type: "WEBSITE" },
         })),
-      } } }));
-    }
-    if (url.hostname === "accounts.api.cj.com" &&
-        query.includes('promotionalProperties(publisherId: "991", status: ACTIVE, limit: 1, offset: 0')) {
-      return Promise.resolve(Response.json({ data: { promotionalProperties: {
-        totalCount: 2, resultList: [{ id: "992", publisherId: "991", name: "Example Website",
-          isPrimary: true, status: "ACTIVE", propertyTypeDetails: { type: "WEBSITE" } }],
       } } }));
     }
     if (query.includes('forPublishers: ["991"]')) {
@@ -143,7 +139,10 @@ test("CJ CLI shares project env, query handling and JSON output for all seven co
   assert.equal(page.properties[0].propertyType, "WEBSITE");
   const inventory = cli(["properties", "--all", "--limit", "1"], project, ["--import", mock]);
   assert.equal(inventory.status, 0, inventory.stderr);
-  assert.deepEqual(JSON.parse(inventory.stdout).propertyIds, ["992", "993", "994"]);
+  const inventoryPage = JSON.parse(inventory.stdout);
+  assert.deepEqual(inventoryPage.propertyIds, ["992", "995", "993", "994"]);
+  assert.equal(inventoryPage.totalCount, 4);
+  assert.equal(inventoryPage.nextRowOffset, null);
   const terms = cli(["terms", "--advertiser-id", "101", "--limit", "1"], project, ["--import", mock]);
   assert.equal(terms.status, 0, terms.stderr);
   const ratePage = JSON.parse(terms.stdout);

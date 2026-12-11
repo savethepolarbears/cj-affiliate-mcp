@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  advertisersInput, feedsInput, listProductFeeds, lookupAdvertisers, productsInput, searchProducts,
+  advertisersInput, feedsInput, listProductFeeds, listPromotionalProperties, lookupAdvertisers, productsInput,
+  propertiesInput, searchProducts,
 } from "../dist/discovery.js";
 
 process.env.CJ_PERSONAL_ACCESS_TOKEN = "synthetic-discovery";
@@ -194,4 +195,51 @@ test("keeps multi-property product results and attribution separate", async t =>
   assert.deepEqual(result.products.map(row => row.attributedWebsitePid), ["200", "300"]);
   assert.equal(mock.mock.callCount(), 2);
   await assert.rejects(product({ websiteId: "200", websiteIds: ["300"] }), /Use websiteId or websiteIds/);
+});
+
+test("shrinks nextLimit at the CJ offset window so the next page stays valid", async t => {
+  const rows = Array.from({ length: 25 }, (_, index) => ({ id: String(index) }));
+  t.mock.method(globalThis, "fetch", async () => graph("shoppingProducts", rows, 20_000));
+  const page = await product({ offset: 9960, limit: 25, recordLimit: 0 });
+  assert.equal(page.nextOffset, 9985);
+  assert.equal(page.nextLimit, 15);
+  assert.equal(page.offsetWindowExhausted, false);
+  assert.doesNotThrow(() => productsInput.parse({ offset: page.nextOffset, limit: page.nextLimit }));
+  const edge = await product({ offset: 9975, limit: 25 });
+  assert.equal(edge.nextOffset, null);
+  assert.equal(edge.nextLimit, null);
+  assert.equal(edge.offsetWindowExhausted, true);
+});
+
+const propertyPage = (rows, totalCount) => Response.json({ data: { promotionalProperties: {
+  totalCount, resultList: rows.map(row => ({
+    publisherId: "100", name: "P", isPrimary: false, propertyTypeDetails: { type: "WEBSITE" }, ...row,
+  })),
+} } });
+const properties = async input => listPromotionalProperties(propertiesInput.parse(input));
+
+test("queries each status for an ALL inventory and caps the returned ID list", async t => {
+  const active = Array.from({ length: 3000 }, (_, index) => ({ id: String(500_000 + index), status: "ACTIVE" }));
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const query = JSON.parse(options.body).query;
+    const status = /status: (\w+)/.exec(query)?.[1];
+    const offset = Number(/offset: (\d+)/.exec(query)[1]);
+    const rows = status === "ACTIVE" ? active : status === "ARCHIVED" ? [{ id: "9", status: "ARCHIVED" }] : [];
+    return propertyPage(rows.slice(offset, offset + 100), rows.length);
+  });
+  const first = await properties({ all: true });
+  const queries = fetch.mock.calls.map(call => JSON.parse(call.arguments[1].body).query);
+  assert.ok(queries.every(query => /status: (ACTIVE|ARCHIVED|TERMINATED)/.test(query)));
+  assert.equal(first.totalCount, 3001);
+  assert.ok(first.propertyIds.length > 0 && first.propertyIds.length < 3001);
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 7_500);
+  assert.equal(first.nextRowOffset, first.propertyIds.length);
+  const last = await properties({ all: true, recordOffset: 3000 });
+  assert.deepEqual(last.propertyIds, ["9"]);
+  assert.equal(last.nextRowOffset, null);
+});
+
+test("rejects a property whose status differs from the requested status", async t => {
+  t.mock.method(globalThis, "fetch", async () => propertyPage([{ id: "1", status: "ARCHIVED" }], 1));
+  await assert.rejects(properties({ status: "ACTIVE" }), /inconsistent promotional properties/);
 });

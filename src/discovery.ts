@@ -59,14 +59,16 @@ const propertyStatus = z.enum(propertyStatuses);
 const maxInventorySize = 10_000;
 export const propertiesInput = z.object({
   publisherId: cjId.optional().describe("Publisher company ID, or CJ_PUBLISHER_CID."),
-  all: z.boolean().default(false).describe("Fetch all matching PIDs across CJ pages. Defaults to all statuses."),
-  status: z.enum([...propertyStatuses, "ALL"]).optional().describe("Defaults to ACTIVE for a page, or ALL with all=true."),
+  all: z.boolean().default(false).describe("Fetch all matching PIDs across CJ pages. Defaults to all statuses. " +
+    "Page through the returned IDs with recordOffset."),
+  status: z.enum([...propertyStatuses, "ALL"]).optional()
+    .describe("Defaults to ACTIVE for a page, or ALL with all=true, which queries each status separately."),
   search: textFilter.describe("Match a promotional property's name, description or PID."),
   limit: z.number().int().min(1).max(100).optional(),
   offset: z.number().int().min(0).max(2_147_483_647).default(0),
   recordOffset: pageOffset,
 }).refine(
-  input => !input.all || (!input.offset && !input.recordOffset),
+  input => !input.all || !input.offset,
   { path: ["all"], message: "An all-properties inventory must start at offset 0." },
 );
 
@@ -100,7 +102,8 @@ async function fetchPropertyPage(
   const { totalCount, resultList } = parsed.data.data.promotionalProperties;
   const count = resultList.length;
   if (count > limit || (count > 0 && offset + count > totalCount) ||
-      resultList.some(property => BigInt(property.publisherId) !== BigInt(publisherId))) {
+      resultList.some(property => BigInt(property.publisherId) !== BigInt(publisherId) ||
+        (status !== "ALL" && property.status !== status))) {
     fail("CJ returned inconsistent promotional properties for the selected publisher.");
   }
   const nextOffset = count > 0 && offset + count < totalCount ? offset + count : null;
@@ -115,27 +118,35 @@ export async function listPromotionalProperties(input: z.infer<typeof properties
   const { all, search, offset, recordOffset } = input;
   const status = input.status ?? (all ? "ALL" : "ACTIVE");
   const limit = input.limit ?? (all ? 100 : 10);
-  const first = await fetchPropertyPage(publisherId, status, search, limit, offset);
   if (!all) {
-    const { properties, ...metadata } = first;
+    const { properties, ...metadata } = await fetchPropertyPage(publisherId, status, search, limit, offset);
     return formatRows({ publisherId, ...metadata, offset, limit }, "properties", properties, recordOffset, limit);
   }
-  if (first.totalCount > maxInventorySize) {
-    fail("CJ matched more than 10,000 properties. Fetch pages with status ALL or narrow the search.");
-  }
+  // CJ does not document what an omitted status returns, so ALL queries each status explicitly.
+  const statuses = status === "ALL" ? propertyStatuses : [status];
   const ids = new Set<string>();
-  let page = first;
-  for (;;) {
-    if (page.totalCount !== first.totalCount) fail("CJ property counts changed during the inventory. Retry the request.");
-    for (const property of page.properties) {
-      if (ids.has(property.id)) fail("CJ repeated a property during the inventory. Retry the request.");
-      ids.add(property.id);
+  let totalCount = 0;
+  for (const current of statuses) {
+    const head = await fetchPropertyPage(publisherId, current, search, limit, 0);
+    totalCount += head.totalCount;
+    if (totalCount > maxInventorySize) {
+      fail("CJ matched more than 10,000 properties. Fetch pages with a single status or narrow the search.");
     }
-    if (page.nextOffset === null) break;
-    page = await fetchPropertyPage(publisherId, status, search, limit, page.nextOffset);
+    let page = head;
+    for (;;) {
+      if (page.totalCount !== head.totalCount) fail("CJ property counts changed during the inventory. Retry the request.");
+      for (const property of page.properties) {
+        if (ids.has(property.id)) fail("CJ repeated a property during the inventory. Retry the request.");
+        ids.add(property.id);
+      }
+      if (page.nextOffset === null) break;
+      page = await fetchPropertyPage(publisherId, current, search, limit, page.nextOffset);
+    }
   }
-  if (ids.size !== first.totalCount) fail("CJ returned an incomplete property inventory. Retry the request.");
-  return { publisherId, status, count: ids.size, totalCount: first.totalCount, propertyIds: [...ids] };
+  if (ids.size !== totalCount) fail("CJ returned an incomplete property inventory. Retry the request.");
+  const propertyIds = [...ids];
+  return formatRows({ publisherId, status, count: ids.size, totalCount },
+    "propertyIds", propertyIds, recordOffset, propertyIds.length);
 }
 
 export const advertisersInput = z.object({
@@ -182,9 +193,11 @@ async function catalogueQuery(
 
 function pagination(totalCount: number, count: number, offset: number, limit: number) {
   const next = offset + count;
+  const nextOffset = count > 0 && next < totalCount && next < MAX_OFFSET_WINDOW ? next : null;
   return {
-    totalCount, count, offset, limit,
-    nextOffset: count > 0 && next < totalCount && next < MAX_OFFSET_WINDOW ? next : null,
+    totalCount, count, offset, limit, nextOffset,
+    // CJ rejects offset + limit > 10000, so shrink the next page near the window edge.
+    nextLimit: nextOffset === null ? null : Math.min(limit, MAX_OFFSET_WINDOW - nextOffset),
     offsetWindowExhausted: next >= MAX_OFFSET_WINDOW && next < totalCount,
   };
 }
