@@ -13,8 +13,25 @@ const clientInfo = { name: "cj-wire-test", version: "1.0.0" };
 
 for (const modern of [true, false]) {
   test((modern ? "modern 2026-07-28" : "legacy 2025-11-25") + " clean stdio and tool annotations", { timeout: 8000 }, async t => {
-    const env = { PATH: process.env.PATH };
-    const child = spawn(process.execPath, [join(root, "dist/server.js")], { cwd: tmpdir(), env });
+    const fixture = await mkdtemp(join(tmpdir(), "cj-wire-test-"));
+    t.after(() => rm(fixture, { recursive: true, force: true }));
+    const mock = join(fixture, "mock.mjs");
+    await writeFile(mock, `
+      globalThis.fetch = async (url, options) => {
+        const query = JSON.parse(options.body).query;
+        if (url.hostname !== "accounts.api.cj.com" ||
+            options.headers.get("authorization") !== "Bearer synthetic-properties" ||
+            !query.includes('publisherId: "991"')) {
+          return new Response(null, { status: 400 });
+        }
+        return Response.json({ data: { promotionalProperties: { totalCount: 1, resultList: [
+          { id: "992", publisherId: "991", name: "Example", status: "ACTIVE", isPrimary: true,
+            propertyTypeDetails: { type: "WEBSITE" } },
+        ] } } });
+      };
+    `);
+    const env = { PATH: process.env.PATH, CJ_PERSONAL_ACCESS_TOKEN: "synthetic-properties" };
+    const child = spawn(process.execPath, ["--import", mock, join(root, "dist/server.js")], { cwd: fixture, env });
     t.after(() => child.kill());
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     let stderr = "";
@@ -42,7 +59,7 @@ for (const modern of [true, false]) {
     const result = await rpc("tools/list", meta);
     if (modern) assert.equal(result.resultType, "complete");
     assert.deepEqual(result.tools.map(tool => tool.name).sort(), [
-      "cj_get_commissions", "cj_list_product_feeds", "cj_lookup_advertisers", "cj_search_links", "cj_search_products",
+      "cj_get_commissions", "cj_get_program_terms", "cj_list_product_feeds", "cj_list_promotional_properties", "cj_lookup_advertisers", "cj_search_links", "cj_search_products",
     ]);
     for (const tool of result.tools) {
       assert.deepEqual(tool.annotations, { readOnlyHint: true, openWorldHint: true });
@@ -52,6 +69,12 @@ for (const modern of [true, false]) {
         await writeFile(join(process.env.CJ_SCHEMA_OUTPUT, tool.name + ".json"), JSON.stringify(tool));
       }
     }
+    const properties = await rpc("tools/call", {
+      ...meta, name: "cj_list_promotional_properties", arguments: { publisherId: "991" },
+    });
+    assert.ok(!properties.isError, JSON.stringify(properties));
+    assert.equal(properties.structuredContent.properties[0].id, "992");
+    assert.deepEqual(properties.structuredContent, JSON.parse(properties.content[0].text));
     assert.equal(stderr, "");
     child.stdin.end();
     await once(child, "exit");
@@ -94,7 +117,8 @@ test("loads the project .env from an unrelated working directory", { timeout: 80
   const response = JSON.parse((await lines.next()).value);
   assert.ok(!response.error, JSON.stringify(response.error));
   assert.ok(!response.result.isError, JSON.stringify(response.result));
-  assert.equal(JSON.parse(response.result.content[0].text).count, 0);
+  assert.equal(response.result.structuredContent.count, 0);
+  assert.deepEqual(response.result.structuredContent, JSON.parse(response.result.content[0].text));
   child.stdin.end();
   await once(child, "exit");
 });

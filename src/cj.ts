@@ -6,9 +6,10 @@ const MAX_RESULT_BYTES = 7_500;
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const MICROS = 1_000_000n;
 export const cjId = z.string().regex(/^\d{1,32}$/, "Expected a numeric CJ ID");
-const timestamp = z.iso.datetime({ precision: 0 });
+export const timestamp = z.iso.datetime({ precision: 0 });
 export const pageOffset = z.number().int().min(0).max(10_000).default(0);
 const money = z.string().regex(/^-?\d{1,36}(?:\.\d{1,6}0*)?$/);
+export const countryCode = z.string().regex(/^[A-Za-z]{2}$/).transform(value => value.toUpperCase());
 export const textFilter = z.string().trim().min(1).max(250).optional();
 
 export const commissionsInput = z.object({
@@ -26,18 +27,28 @@ export const commissionsInput = z.object({
   recordLimit: z.number().int().min(0).max(50).default(10).describe("Rows to show. Set 0 for batch totals only."),
 });
 
+export const websiteIdsInput = z.array(cjId).min(1).max(5).optional()
+  .describe("Run the same search for up to five promotional property IDs.");
+export const exclusiveWebsiteIds = {
+  path: ["websiteIds"], message: "Use websiteId or websiteIds, not both.",
+};
+
 export const linksInput = z.object({
   websiteId: cjId.optional(),
+  websiteIds: websiteIdsInput,
   advertiserIds: z.string().max(350).regex(/^(joined|notjoined|\d+(,\d+)*)$/i).default("joined"),
   keywords: textFilter,
   linkType: textFilter,
+  linkId: cjId.optional().describe("Look up an active link by its CJ link ID."),
+  targetedCountry: countryCode.optional().describe("Two-letter target country code."),
+  language: textFilter,
   promotionType: textFilter,
   category: textFilter,
   allowDeepLinking: z.boolean().optional(),
   pageNumber: z.number().int().min(1).default(1),
   recordsPerPage: z.number().int().min(1).max(100).default(25),
   recordOffset: pageOffset.describe("Inspect another slice of the same link search page."),
-});
+}).refine(input => !input.websiteId || !input.websiteIds, exclusiveWebsiteIds);
 
 const commissionRecord = z.looseObject({
   commissionId: cjId,
@@ -101,6 +112,8 @@ function sumUsd(records: readonly (string | null)[]): string {
 
 const endpoints = {
   commissions: { url: "https://commissions.api.cj.com/query", window: 300_000, calls: 200, times: [] as number[] },
+  terms: { url: "https://programs.api.cj.com/query" },
+  properties: { url: "https://accounts.api.cj.com/graphql" },
   products: { url: "https://ads.api.cj.com/query" },
   links: { url: "https://link-search.api.cj.com/v2/link-search", window: 60_000, calls: 25, times: [] as number[] },
   advertisers: { url: "https://advertiser-lookup.api.cj.com/v2/advertiser-lookup", window: 60_000, calls: 25, times: [] as number[] },
@@ -155,9 +168,9 @@ async function request(
 }
 
 export function formatRows<T>(
-  metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers",
+  metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers" | "properties" | "terms",
   rows: T[], offset: number, limit: number,
-): string {
+): Record<string, unknown> {
   const output = {
     ...metadata,
     rowOffset: offset,
@@ -177,10 +190,10 @@ export function formatRows<T>(
     output.oversizedRowsOmitted++;
   }
   output.nextRowOffset = limit > 0 && index < rows.length ? index : null;
-  return JSON.stringify(output);
+  return output;
 }
 
-export async function queryCj(endpoint: "commissions" | "products", query: string): Promise<unknown> {
+export async function queryCj(endpoint: "commissions" | "products" | "properties" | "terms", query: string): Promise<unknown> {
   const raw = await request(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -198,9 +211,13 @@ export async function queryCj(endpoint: "commissions" | "products", query: strin
   return payload;
 }
 
-export async function getCommissions(input: z.infer<typeof commissionsInput>): Promise<string> {
-  const posting = windowBounds(input.sincePostingDate, input.beforePostingDate);
+export async function getCommissions(input: z.infer<typeof commissionsInput>): Promise<Record<string, unknown>> {
+  let posting = windowBounds(input.sincePostingDate, input.beforePostingDate);
   const event = windowBounds(input.sinceEventDate, input.beforeEventDate);
+  if (!posting && !event && !input.sinceCommissionId) {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    posting = windowBounds(undefined, now);
+  }
   const forPublishers = input.publisherIds ?? [requiredId(process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID")];
   const args = {
     forPublishers,
@@ -221,13 +238,19 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
     "advertiserName websiteId websiteName eventDate postingDate lockingDate pubCommissionAmountUsd saleAmountUsd " +
     items + " } } }";
   const parsed = commissionBatch.safeParse(await queryCj("commissions", query));
-  if (!parsed.success) fail("CJ returned invalid commission data, including unsupported decimal precision or missing fields.");
+  if (!parsed.success || parsed.data.data.publisherCommissions.count !== parsed.data.data.publisherCommissions.records.length) {
+    fail("CJ returned invalid commission data, including unsupported decimal precision or inconsistent records.");
+  }
   const batch = parsed.data.data.publisherCommissions;
   if (!batch.payloadComplete && (!batch.maxCommissionId ||
       (input.sinceCommissionId && BigInt(batch.maxCommissionId) <= BigInt(input.sinceCommissionId)))) {
     fail("CJ returned an incomplete batch without an advancing commission cursor.");
   }
   return formatRows({
+    dateBounds: {
+      sincePostingDate: posting?.since ?? null, beforePostingDate: posting?.before ?? null,
+      sinceEventDate: event?.since ?? null, beforeEventDate: event?.before ?? null,
+    },
     count: batch.count,
     batchRecordCount: batch.records.length,
     payloadComplete: batch.payloadComplete,
@@ -240,40 +263,33 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
   }, "records", batch.records, input.recordOffset, input.recordLimit);
 }
 
-const repeatable = new Set([
-  "cj-api.links.link",
-  "cj-api.advertisers.advertiser",
-  "cj-api.advertisers.advertiser.actions.action",
-  "cj-api.advertisers.advertiser.actions.action.commission.itemlist",
-  "cj-api.advertisers.advertiser.link-types.link-type",
-]);
-
-const parser = new XMLParser({
-  ignoreAttributes: false,
-  attributeNamePrefix: "",
-  parseTagValue: false,
-  processEntities: true,
-  stopNodes: ["*.link-code-html", "*.link-code-javascript", "*.ad-content"],
-  isArray: (_, path) => typeof path === "string" && repeatable.has(path),
-});
-
 const linkFields = {
   linkId: "link-id", linkName: "link-name", linkType: "link-type",
   advertiserId: "advertiser-id", advertiserName: "advertiser-name", relationshipStatus: "relationship-status",
   description: "description", destinationUrl: "destination", couponCode: "coupon-code",
   promotionType: "promotion-type", promotionStartDate: "promotion-start-date",
   promotionEndDate: "promotion-end-date", sevenDayEpc: "seven-day-epc", threeMonthEpc: "three-month-epc",
+  targetedCountries: "targeted-countries", eventName: "event-name",
   saleCommission: "sale-commission", leadCommission: "lead-commission", allowDeepLinking: "allow-deep-linking",
 } as const;
 
 const xmlRoot = z.object({ "cj-api": z.record(z.string(), z.unknown()) });
 
-export async function readXml(
+async function readXml(
   endpoint: "links" | "advertisers", params: Record<string, string | number | boolean | undefined>,
+  repeatable: ReadonlySet<string>,
 ): Promise<Record<string, unknown>> {
   const xml = await request(endpoint, { headers: { Accept: "application/xml" } }, params);
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) fail("CJ XML contained a prohibited declaration.");
   if (XMLValidator.validate(xml) !== true) fail("CJ returned invalid XML.");
+  const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: "",
+    parseTagValue: false,
+    processEntities: true,
+    stopNodes: ["*.link-code-html", "*.link-code-javascript", "*.ad-content"],
+    isArray: (_, path) => typeof path === "string" && repeatable.has(path),
+  });
   const parsed = xmlRoot.safeParse(parser.parse(xml));
   if (!parsed.success) fail("CJ returned an unexpected XML response.");
   const root = parsed.data["cj-api"];
@@ -283,13 +299,30 @@ export async function readXml(
 
 const xmlCount = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative());
 export const xmlRow = z.record(z.string(), z.unknown());
-const blockFields = {
-  "total-matched": xmlCount,
-  "records-returned": xmlCount,
-  "page-number": xmlCount.pipe(z.number().positive()),
-};
-export const advertiserPage = z.object({ ...blockFields, advertiser: z.array(xmlRow).max(100).default([]) });
-const linkPage = z.object({ ...blockFields, link: z.array(xmlRow).max(100).default([]) });
+export async function readXmlPage(
+  endpoint: "links" | "advertisers", rowKey: "link" | "advertiser",
+  params: Record<string, string | number | boolean | undefined>,
+  recordsPerPage: number, nestedArrays: readonly string[] = [],
+) {
+  const rowPath = "cj-api." + endpoint + "." + rowKey;
+  const repeatable = new Set([rowPath, ...nestedArrays.map(path => rowPath + "." + path)]);
+  const root = await readXml(endpoint, params, repeatable);
+  const schema = z.object({
+    "total-matched": xmlCount,
+    "records-returned": xmlCount,
+    "page-number": xmlCount.pipe(z.number().positive()),
+  });
+  const block = xmlRow.safeParse(root[endpoint]);
+  const parsed = schema.safeParse(block.data);
+  const rows = z.array(xmlRow).max(100).default([]).safeParse(block.data?.[rowKey]);
+  if (!parsed.success || !rows.success) fail("CJ " + endpoint + " returned inconsistent pagination metadata.");
+  const { "records-returned": recordsReturned, "total-matched": totalMatched, "page-number": pageNumber } = parsed.data;
+  if (rows.data.length !== recordsReturned || recordsReturned > totalMatched) {
+    fail("CJ " + endpoint + " returned inconsistent pagination metadata.");
+  }
+  const nextPageNumber = recordsReturned > 0 && pageNumber * recordsPerPage < totalMatched ? pageNumber + 1 : null;
+  return { rows: rows.data, metadata: { totalMatched, recordsReturned, pageNumber, nextPageNumber } };
+}
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
@@ -306,8 +339,7 @@ function htmlValue(value: unknown): string | null {
   return html.replace(/&(lt|gt|quot|apos|amp);/g, (match, entity: string) => entities[entity] ?? match);
 }
 
-export async function searchLinks(input: z.infer<typeof linksInput>): Promise<string> {
-  const websiteId = input.websiteId ?? requiredId(process.env.CJ_WEBSITE_PID?.trim(), "CJ_WEBSITE_PID");
+async function fetchLinks(input: z.infer<typeof linksInput>, websiteId: string) {
   const params = {
     "website-id": websiteId,
     "advertiser-ids": input.advertiserIds.toLowerCase(),
@@ -315,25 +347,34 @@ export async function searchLinks(input: z.infer<typeof linksInput>): Promise<st
     "records-per-page": input.recordsPerPage,
     keywords: input.keywords,
     "link-type": input.linkType,
+    "link-Id": input.linkId,
+    "targeted-country": input.targetedCountry,
+    language: input.language,
     "promotion-type": input.promotionType,
     category: input.category,
     "allow-deep-linking": input.allowDeepLinking,
   };
-  const root = await readXml("links", params);
-  const parsed = linkPage.safeParse(root.links);
-  if (!parsed.success || parsed.data.link.length !== parsed.data["records-returned"]) {
-    fail("CJ Link Search returned inconsistent pagination metadata.");
-  }
-  const page = parsed.data;
-  const links = page.link.map(item => ({
+  const { rows, metadata } = await readXmlPage("links", "link", params, input.recordsPerPage);
+  const links = rows.map(item => ({
     ...Object.fromEntries(Object.entries(linkFields).map(([key, field]) => [key, stringValue(item[field])])),
     clickUrl: stringValue(item.clickUrl ?? item.clickURL),
     linkCodeHtml: htmlValue(item["link-code-html"]),
     lastUpdated: stringValue(item["last-updated"] ?? item["link-updated"]),
   }));
-  return formatRows({
-    totalMatched: page["total-matched"],
-    recordsReturned: page["records-returned"],
-    pageNumber: page["page-number"],
-  }, "links", links, input.recordOffset, links.length);
+  return { metadata, links };
+}
+
+export async function searchLinks(input: z.infer<typeof linksInput>): Promise<Record<string, unknown>> {
+  const ids = input.websiteIds ?? [input.websiteId ?? requiredId(process.env.CJ_WEBSITE_PID?.trim(), "CJ_WEBSITE_PID")];
+  const pages = [];
+  for (const pid of new Set(ids)) {
+    pages.push({ pid, ...await fetchLinks(input, pid) });
+  }
+  if (pages.length === 1 && !input.websiteIds) {
+    const { links, metadata, pid } = pages[0]!;
+    return formatRows({ ...metadata, attributedWebsitePid: pid }, "links", links, input.recordOffset, links.length);
+  }
+  const links = pages.flatMap(({ pid, links }) => links.map(link => ({ ...link, attributedWebsitePid: pid })));
+  return formatRows({ propertyPages: pages.map(({ pid, metadata }) => ({ websiteId: pid, ...metadata })) },
+    "links", links, input.recordOffset, links.length);
 }

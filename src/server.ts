@@ -4,13 +4,16 @@ import { commissionsInput, getCommissions, linksInput, publicError, searchLinks 
 import { loadCjEnvironment, projectVersion } from "./config.js";
 import {
   advertisersInput, feedsInput, listProductFeeds, lookupAdvertisers, productsInput, searchProducts,
+  propertiesInput, listPromotionalProperties,
 } from "./discovery.js";
+import { getProgramTerms, termsInput } from "./terms.js";
 
 const annotations = { readOnlyHint: true, openWorldHint: true };
 
-async function toolResult(run: () => Promise<string>) {
+async function toolResult(run: () => Promise<Record<string, unknown>>) {
   try {
-    return { content: [{ type: "text" as const, text: await run() }] };
+    const output = await run();
+    return { content: [{ type: "text" as const, text: JSON.stringify(output) }], structuredContent: output };
   } catch (error) {
     return { isError: true, content: [{ type: "text" as const, text: publicError(error) }] };
   }
@@ -19,15 +22,15 @@ async function toolResult(run: () => Promise<string>) {
 function buildServer() {
   const server = new McpServer({ name: "cj-affiliate-mcp", version: projectVersion() });
   server.registerTool("cj_get_commissions", {
-    description: "Read CJ publisher commissions and USD batch totals. Defaults to CJ's past 24 hours. " +
-      "Advance an incomplete CJ batch with nextCursorSinceCommissionId. Use publisher CID defaults from the environment.",
+    description: "Read CJ publisher commissions and USD batch totals. Defaults to a 24-hour posting window. " +
+      "Reuse the returned dateBounds for row previews and when advancing with nextCursorSinceCommissionId.",
     inputSchema: commissionsInput,
     annotations,
   }, input => toolResult(() => getCommissions(input)));
 
   server.registerTool("cj_search_links", {
     description: "Read existing CJ tracking links and coupons for a promotional property. " +
-      "Use a website PID or the environment default. Page through CJ results with pageNumber.",
+      "Use websiteIds for multiple PIDs. Page through CJ results with pageNumber.",
     inputSchema: linksInput,
     annotations,
   }, input => toolResult(() => searchLinks(input)));
@@ -39,7 +42,7 @@ function buildServer() {
 
   server.registerTool("cj_search_products", {
     description: "Search Shopping products by keywords, feeds, partners, price or availability. " +
-      "Adds attributed click URLs when a PID is available. Use offset and limit within the first 10,000 records.",
+      "Adds attributed click URLs when a PID is available. Use offset for Shopping fields or paginationMode=cursor for the general Products query.",
     inputSchema: productsInput,
     annotations,
   }, input => toolResult(() => searchProducts(input)));
@@ -49,6 +52,17 @@ function buildServer() {
     inputSchema: advertisersInput,
     annotations,
   }, input => toolResult(() => lookupAdvertisers(input)));
+  server.registerTool("cj_list_promotional_properties", {
+    description: "Find the publisher promotional property ID (PID) to use for attributed tracking links. Defaults to active properties. Set all=true to fetch every matching PID across all statuses.",
+    inputSchema: propertiesInput,
+    annotations,
+  }, input => toolResult(() => listPromotionalProperties(input)));
+  server.registerTool("cj_get_program_terms", {
+    description: "Read publisher contracts and commission rates with promotional properties, situations and item lists. " +
+      "Use nextRowOffset for rate rows and nextOffset for another contract page.",
+    inputSchema: termsInput,
+    annotations,
+  }, input => toolResult(() => getProgramTerms(input)));
   return server;
 }
 
