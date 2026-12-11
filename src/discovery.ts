@@ -73,6 +73,12 @@ export const productsInput = z.object({
     (!input.currency && input.lowPrice === undefined && input.highPrice === undefined &&
       !input.advertiserCountries && !input.serviceableAreas && !input.availability),
   { path: ["vertical"], message: "Finance vertical does not support currency, price, advertiser-country, serviceable-area or availability filters." },
+).refine(
+  input => input.vertical !== "travel" || !input.availability,
+  { path: ["availability"], message: "availability is not supported with vertical=travel." },
+).refine(
+  input => !input.shopperId || input.includeLinkCode,
+  { path: ["shopperId"], message: "shopperId requires includeLinkCode." },
 );
 
 const propertyStatuses = ["ACTIVE", "ARCHIVED", "TERMINATED"] as const;
@@ -248,6 +254,9 @@ export async function searchProducts(input: z.infer<typeof productsInput>, optio
   const pid = input.includeLinkCode && !input.websiteIds && requestedPid
     ? requiredId(requestedPid, "CJ_WEBSITE_PID")
     : null;
+  if (input.shopperId && pid === null && !input.websiteIds) {
+    fail("shopperId requires a promotional property ID. Pass websiteId or set CJ_WEBSITE_PID for the selected company.", "validation");
+  }
   const useCursor = Boolean(input.pageToken) || input.paginationMode === "cursor";
   // CJ allows only one PID per publisher request, so multi-PID searches stay one call
   // per PID; those independent calls run in parallel (reserveCall is synchronous).

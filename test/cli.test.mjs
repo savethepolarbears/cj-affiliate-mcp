@@ -110,6 +110,9 @@ test("CJ CLI defaults to unlimited output and honors --max-bytes", async t => {
   const invalid = cli(["products", "--max-bytes", "0"], project, ["--import", mock]);
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /--max-bytes/);
+  const fractional = cli(["products", "--max-bytes", "0.5"], project, ["--import", mock]);
+  assert.equal(fractional.status, 2);
+  assert.match(fractional.stderr, /--max-bytes must be a positive integer\./);
   assert.match(cli(["products", "--help"]).stdout, /--max-bytes <number>/);
 });
 

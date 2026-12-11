@@ -22,7 +22,7 @@ const action = z.object({
   referralPeriod: z.unknown(),
   referralOccurrences: z.unknown(),
   lockingMethod: z.unknown(),
-  performanceIncentives: z.array(z.unknown()).optional(),
+  performanceIncentives: z.array(z.unknown()).nullish(),
   commissions: z.array(commission),
 });
 const contract = z.object({
@@ -31,7 +31,7 @@ const contract = z.object({
   endTime: z.string().nullable(),
   status: z.string(),
   programTerms: z.object({
-    id: z.string(), name: z.string(), isDefault: z.boolean().optional(),
+    id: z.string(), name: z.string(), isDefault: z.boolean().nullish(),
     specialTerms: z.object({ name: z.string().nullish(), body: z.string().nullish() }).nullish(),
     actionTerms: z.array(action),
   }),
@@ -61,7 +61,7 @@ export async function getProgramTerms(input: z.infer<typeof termsInput>, options
     "programTerms { id name isDefault " + (includeSpecialTerms ? "specialTerms { name body } " : "") +
     "actionTerms { id actionTracker { id name type } referralPeriod referralOccurrences " +
     "lockingMethod { type durationInDays } " +
-    "performanceIncentives { currency reward { commissionType type value } threshold { type value currency } } " +
+    "performanceIncentives { currency reward { commissionType type value } threshold { type value } } " +
     "commissions { rank situation { id name } itemList { id name } " +
     "promotionalProperties { id name } isViewThrough rate { type value currency } } } } } } } }";
   const parsed = termsResult.safeParse(await queryCj("terms", query));

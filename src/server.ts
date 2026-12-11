@@ -18,7 +18,7 @@ const maxBytes = { maxBytes: MAX_RESULT_BYTES };
 const rows = z.array(z.unknown()).optional();
 const paginationShape = {
   rowOffset: z.number().optional(),
-  nextRowOffset: z.number().nullish().optional(),
+  nextRowOffset: z.number().nullish(),
   oversizedRowsOmitted: z.number().optional(),
 };
 const commissionsOutput = z.looseObject({
@@ -29,8 +29,8 @@ const commissionsOutput = z.looseObject({
   }).optional(),
   count: z.number().optional(), batchRecordCount: z.number().optional(),
   payloadComplete: z.boolean().optional(),
-  maxCommissionId: z.string().nullish().optional(),
-  nextCursorSinceCommissionId: z.string().nullish().optional(),
+  maxCommissionId: z.string().nullish(),
+  nextCursorSinceCommissionId: z.string().nullish(),
   batchTotalsUsd: z.looseObject({
     grossOriginalCommissionUsd: z.string(), adjustmentsCommissionUsd: z.string(),
     netPubCommissionUsd: z.string(), netSaleAmountUsd: z.string(),
@@ -39,31 +39,31 @@ const commissionsOutput = z.looseObject({
 const linksOutput = z.looseObject({
   ...paginationShape, links: rows,
   totalMatched: z.number().optional(), recordsReturned: z.number().optional(),
-  pageNumber: z.number().optional(), nextPageNumber: z.number().nullish().optional(),
-  attributedWebsitePid: z.string().nullish().optional(),
+  pageNumber: z.number().optional(), nextPageNumber: z.number().nullish(),
+  attributedWebsitePid: z.string().nullish(),
   propertyPages: z.array(z.unknown()).optional(),
 });
 const feedsOutput = z.looseObject({
   ...paginationShape, resultList: rows,
   totalCount: z.number().optional(), count: z.number().optional(),
   offset: z.number().optional(), limit: z.number().optional(),
-  nextOffset: z.number().nullish().optional(), nextLimit: z.number().nullish().optional(),
+  nextOffset: z.number().nullish(), nextLimit: z.number().nullish(),
   offsetWindowExhausted: z.boolean().optional(),
 });
 const productsOutput = z.looseObject({
   ...paginationShape, products: rows,
   totalCount: z.number().optional(), count: z.number().optional(),
   offset: z.number().optional(), limit: z.number().optional(),
-  nextOffset: z.number().nullish().optional(), nextLimit: z.number().nullish().optional(),
+  nextOffset: z.number().nullish(), nextLimit: z.number().nullish(),
   offsetWindowExhausted: z.boolean().optional(),
-  nextPageToken: z.string().nullish().optional(),
-  attributedWebsitePid: z.string().nullish().optional(),
+  nextPageToken: z.string().nullish(),
+  attributedWebsitePid: z.string().nullish(),
   propertyPages: z.array(z.unknown()).optional(),
 });
 const advertisersOutput = z.looseObject({
   ...paginationShape, advertisers: rows,
   totalMatched: z.number().optional(), recordsReturned: z.number().optional(),
-  pageNumber: z.number().optional(), nextPageNumber: z.number().nullish().optional(),
+  pageNumber: z.number().optional(), nextPageNumber: z.number().nullish(),
 });
 const propertiesOutput = z.looseObject({
   ...paginationShape,
@@ -71,13 +71,13 @@ const propertiesOutput = z.looseObject({
   publisherId: z.string().optional(), status: z.string().optional(),
   totalCount: z.number().optional(), count: z.number().optional(),
   offset: z.number().optional(), limit: z.number().optional(),
-  nextOffset: z.number().nullish().optional(),
+  nextOffset: z.number().nullish(),
 });
 const termsOutput = z.looseObject({
   ...paginationShape, terms: rows,
   publisherId: z.string().optional(), totalCount: z.number().optional(),
   count: z.number().optional(), offset: z.number().optional(), limit: z.number().optional(),
-  nextOffset: z.number().nullish().optional(), termRowCount: z.number().optional(),
+  nextOffset: z.number().nullish(), termRowCount: z.number().optional(),
 });
 
 async function toolResult<T>(run: () => Promise<Record<string, unknown>>) {

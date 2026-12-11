@@ -258,6 +258,10 @@ test("passes shopperId to linkCode and rejects vertical-incompatible filters bef
   await assert.rejects(product({ vertical: "finance", currency: "USD" }), /Finance vertical/);
   await assert.rejects(product({ vertical: "travel", gtin: "12345678" }), /vertical=shopping/);
   await assert.rejects(product({ vertical: "all", extraFields: ["mpn"] }), /vertical=shopping/);
+  await assert.rejects(product({ vertical: "travel", availability: "IN_STOCK" }), /not supported with vertical=travel/);
+  await assert.rejects(product({ shopperId: "camp-1", includeLinkCode: false }), /shopperId requires includeLinkCode/);
+  await assert.rejects(product({ companyId: "123", shopperId: "camp-1" }),
+    error => /shopperId requires a promotional property/.test(error.message) && error.kind === "validation");
   assert.equal(fetch.mock.callCount(), 1);
 });
 

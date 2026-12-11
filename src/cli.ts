@@ -69,7 +69,7 @@ const commands = {
   commissions: command("Read publisher commissions and signed USD batch totals.", commissionsInput, getCommissions),
   links: command("Search CJ tracking links and coupons.", linksInput, searchLinks),
   feeds: command("List Shopping, Travel, and Finance product feeds.", feedsInput, listProductFeeds),
-  products: command("Search Shopping products and request attributed click URLs.", productsInput, searchProducts),
+  products: command("Search CJ products across Shopping, Travel and Finance verticals and request attributed click URLs.", productsInput, searchProducts),
   properties: command("List promotional properties and find a tracking PID.", propertiesInput, listPromotionalProperties),
   terms: command("Read contract commission rates and their property, situation and item-list conditions.", termsInput, getProgramTerms),
   advertisers: command("Look up advertisers, EPC, and commission rates.", advertisersInput, lookupAdvertisers),
@@ -140,8 +140,8 @@ async function main([name, ...args]: string[]): Promise<void> {
   let maxBytes: number | undefined;
   if (values["max-bytes"] !== undefined) {
     maxBytes = parseNumber(values["max-bytes"]);
-    if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
-      return usageError("--max-bytes must be a positive number. Run cj " + name + " --help.");
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      return usageError("--max-bytes must be a positive integer. Run cj " + name + " --help.");
     }
   }
   const parsed = selected.parse(values, maxBytes);

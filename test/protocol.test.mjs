@@ -18,16 +18,47 @@ for (const modern of [true, false]) {
     const mock = join(fixture, "mock.mjs");
     await writeFile(mock, `
       globalThis.fetch = async (url, options) => {
-        const query = JSON.parse(options.body).query;
-        if (url.hostname !== "accounts.api.cj.com" ||
-            options.headers.get("authorization") !== "Bearer synthetic-properties" ||
-            !query.includes('publisherId: "991"')) {
+        if (options.headers.get("authorization") !== "Bearer synthetic-properties") {
           return new Response(null, { status: 400 });
         }
-        return Response.json({ data: { promotionalProperties: { totalCount: 1, resultList: [
-          { id: "992", publisherId: "991", name: "Example", status: "ACTIVE", isPrimary: true,
-            propertyTypeDetails: { type: "WEBSITE" } },
-        ] } } });
+        const query = options.body ? JSON.parse(options.body).query : "";
+        if (url.hostname === "accounts.api.cj.com") {
+          if (!query.includes('publisherId: "991"')) return new Response(null, { status: 400 });
+          const statusMatch = /status: (\\w+)/.exec(query);
+          const status = statusMatch ? statusMatch[1] : "ACTIVE";
+          const ids = { ACTIVE: "992", ARCHIVED: "993", TERMINATED: "994" };
+          return Response.json({ data: { promotionalProperties: { totalCount: 1, resultList: [
+            { id: ids[status] || "992", publisherId: "991", name: "Example", status, isPrimary: true,
+              propertyTypeDetails: { type: "WEBSITE" } },
+          ] } } });
+        }
+        if (url.hostname === "commissions.api.cj.com") {
+          if (!query.includes('forPublishers: ["991"]')) return new Response(null, { status: 400 });
+          return Response.json({ data: { publisherCommissions: {
+            count: 0, payloadComplete: true, maxCommissionId: null, records: [],
+          } } });
+        }
+        if (url.hostname === "link-search.api.cj.com") {
+          return new Response('<cj-api><links total-matched="0" records-returned="0" page-number="1"/></cj-api>');
+        }
+        if (url.hostname === "advertiser-lookup.api.cj.com") {
+          return new Response('<cj-api><advertisers total-matched="0" records-returned="0" page-number="1"/></cj-api>');
+        }
+        if (url.hostname === "programs.api.cj.com") {
+          return Response.json({ data: { publisher: { contracts: { totalCount: 0, count: 0, resultList: [] } } } });
+        }
+        if (url.hostname === "ads.api.cj.com") {
+          if (query.includes("productFeeds(")) {
+            return Response.json({ data: { productFeeds: { totalCount: 0, count: 0, resultList: [] } } });
+          }
+          if (query.includes("shoppingProducts(")) {
+            return Response.json({ data: { shoppingProducts: { totalCount: 1, count: 1, resultList: [{ id: "p1" }] } } });
+          }
+          if (query.includes("products(")) {
+            return Response.json({ data: { products: { totalCount: 1, count: 1, nextPage: null, resultList: [{ id: "p1" }] } } });
+          }
+        }
+        return new Response(null, { status: 400 });
       };
     `);
     const env = { PATH: process.env.PATH, CJ_PERSONAL_ACCESS_TOKEN: "synthetic-properties" };
@@ -78,6 +109,27 @@ for (const modern of [true, false]) {
     assert.ok(!properties.isError, JSON.stringify(properties));
     assert.equal(properties.structuredContent.properties[0].id, "992");
     assert.deepEqual(properties.structuredContent, JSON.parse(properties.content[0].text));
+    const calls = [
+      ["cj_get_commissions", { publisherIds: ["991"] }, output => assert.equal(output.count, 0)],
+      ["cj_search_links", { websiteId: "992" }, output => assert.deepEqual(output.links, [])],
+      ["cj_list_product_feeds", { companyId: "991" }, output => assert.deepEqual(output.resultList, [])],
+      ["cj_search_products", { companyId: "991", websiteId: "992" }, output => assert.equal(output.products[0].id, "p1")],
+      ["cj_search_products", { companyId: "991", websiteId: "992", paginationMode: "cursor" },
+        output => assert.equal(output.nextPageToken, null)],
+      ["cj_search_products", { companyId: "991", websiteIds: ["992", "993"] },
+        output => assert.equal(output.propertyPages.length, 2)],
+      ["cj_lookup_advertisers", { requestorCid: "991" }, output => assert.deepEqual(output.advertisers, [])],
+      ["cj_list_promotional_properties", { publisherId: "991", all: true },
+        output => assert.deepEqual(output.propertyIds, ["992", "993", "994"])],
+      ["cj_get_program_terms", { publisherId: "991" },
+        output => { assert.deepEqual(output.terms, []); assert.equal(output.termRowCount, 0); }],
+    ];
+    for (const [name, args, check] of calls) {
+      const result = await rpc("tools/call", { ...meta, name, arguments: args });
+      assert.ok(!result.isError, name + " " + JSON.stringify(result));
+      assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
+      check(result.structuredContent);
+    }
     if (modern) {
       const oversized = await rpc("tools/call", {
         ...meta, name: "cj_search_products", arguments: { keywords: Array(300).fill("k") },

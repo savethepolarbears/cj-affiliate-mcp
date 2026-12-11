@@ -225,6 +225,19 @@ test("passes Link Search event, promotion-date and mobile filters and maps the e
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+test("accepts ongoing promotion end and rejects impossible or inverted promotion dates", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async url => {
+    assert.equal(url.searchParams.get("promotion-end-date"), "ongoing");
+    return new Response(xml("", 0));
+  });
+  await links({ promotionType: "coupon", promotionStartDate: "01/01/2026", promotionEndDate: "ongoing" });
+  assert.equal(fetch.mock.callCount(), 1);
+  await assert.rejects(async () => links({ promotionType: "coupon", promotionStartDate: "02/30/2026" }), /real MM\/DD\/YYYY/);
+  await assert.rejects(async () => links({ promotionType: "coupon", promotionStartDate: "12/31/2026", promotionEndDate: "01/01/2026" }),
+    /must not be before/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("unlimited maxBytes returns every requested row", async t => {
   const rows = Array.from({ length: 50 }, (_, index) => ({
     ...record(String(index + 100), "0.000001", null), advertiserName: "a".repeat(210),

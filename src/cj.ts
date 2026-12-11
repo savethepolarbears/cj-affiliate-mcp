@@ -36,7 +36,21 @@ export const exclusiveWebsiteIds = {
   path: ["websiteIds"], message: "Use websiteId or websiteIds, not both.",
 };
 
-const promotionDate = z.string().regex(/^\d{2}\/\d{2}\/\d{4}$/, "Expected MM/DD/YYYY");
+function promotionDateOrdinal(value: string): number | null {
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+  if (!match) return null;
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const year = Number(match[3]);
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (daysInMonth === undefined || day < 1 || day > daysInMonth) return null;
+  return year * 10_000 + month * 100 + day;
+}
+
+const promotionDate = z.string().regex(/^\d{2}\/\d{2}\/\d{4}$/, "Expected MM/DD/YYYY")
+  .refine(value => promotionDateOrdinal(value) !== null, { message: "Expected a real MM/DD/YYYY calendar date." });
+const promotionEndDate = z.union([promotionDate, z.literal("ongoing")]);
 
 export const linksInput = z.object({
   websiteId: cjId.optional(),
@@ -49,7 +63,7 @@ export const linksInput = z.object({
   language: textFilter,
   promotionType: textFilter,
   promotionStartDate: promotionDate.optional().describe("Promotion start date in MM/DD/YYYY format. Requires promotionType."),
-  promotionEndDate: promotionDate.optional().describe("Promotion end date in MM/DD/YYYY format, or omit for any end date. Requires promotionType."),
+  promotionEndDate: promotionEndDate.optional().describe("Promotion end date in MM/DD/YYYY format, \"ongoing\", or omit for any end date. Requires promotionType."),
   lastUpdated: promotionDate.optional().describe("Only links updated since this MM/DD/YYYY date (inclusive)."),
   eventName: textFilter.describe("Event or occurrence the link relates to, such as a holiday."),
   category: textFilter,
@@ -62,7 +76,13 @@ export const linksInput = z.object({
   recordOffset: pageOffset.describe("Inspect another slice of the same link search page."),
 }).refine(input => !input.websiteId || !input.websiteIds, exclusiveWebsiteIds)
   .refine(input => (!input.promotionStartDate && !input.promotionEndDate) || input.promotionType !== undefined,
-    { path: ["promotionType"], message: "Promotion-type is required with promotion start/end dates." });
+    { path: ["promotionType"], message: "Promotion-type is required with promotion start/end dates." })
+  .refine(input => {
+    if (!input.promotionStartDate || !input.promotionEndDate || input.promotionEndDate === "ongoing") return true;
+    const start = promotionDateOrdinal(input.promotionStartDate);
+    const end = promotionDateOrdinal(input.promotionEndDate);
+    return start === null || end === null || start <= end;
+  }, { path: ["promotionEndDate"], message: "promotionEndDate must not be before promotionStartDate." });
 
 const commissionRecord = z.looseObject({
   commissionId: cjId,
