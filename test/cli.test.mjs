@@ -79,6 +79,43 @@ test("CJ CLI rejects unknown commands, flags, invalid numbers and conflicting sw
   }
 });
 
+test("CJ CLI defaults to unlimited output and honors --max-bytes", async t => {
+  const project = await mkdtemp(join(tmpdir(), "cj-cli-maxbytes-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await cp(join(root, "dist"), join(project, "dist"), { recursive: true });
+  await cp(join(root, "package.json"), join(project, "package.json"));
+  await symlink(join(root, "node_modules"), join(project, "node_modules"), "dir");
+  await writeFile(join(project, ".env"), "CJ_PUBLISHER_CID=991\nCJ_PERSONAL_ACCESS_TOKEN=synthetic-maxbytes\n", { mode: 0o600 });
+  const mock = join(project, "mock.mjs");
+  await writeFile(mock, `
+    globalThis.fetch = async (url, options) => {
+      if (options.headers.get("authorization") !== "Bearer synthetic-maxbytes") {
+        return new Response(null, { status: 401 });
+      }
+      const rows = [0, 1, 2].map(index => ({ id: "p" + index, description: "x".repeat(300) }));
+      return Response.json({ data: { shoppingProducts: { totalCount: 3, count: 3, resultList: rows } } });
+    };
+  `);
+  const unlimited = cli(["products", "--limit", "3"], project, ["--import", mock]);
+  assert.equal(unlimited.status, 0, unlimited.stderr);
+  const unlimitedPage = JSON.parse(unlimited.stdout);
+  assert.equal(unlimitedPage.products.length, 3);
+  assert.equal(unlimitedPage.nextRowOffset, null);
+  const bounded = cli(["products", "--limit", "3", "--max-bytes", "700"], project, ["--import", mock]);
+  assert.equal(bounded.status, 0, bounded.stderr);
+  const boundedPage = JSON.parse(bounded.stdout);
+  assert.ok(boundedPage.products.length < 3);
+  assert.ok(boundedPage.nextRowOffset !== null);
+  assert.ok(Buffer.byteLength(bounded.stdout) <= 701);
+  const invalid = cli(["products", "--max-bytes", "0"], project, ["--import", mock]);
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /--max-bytes/);
+  const fractional = cli(["products", "--max-bytes", "0.5"], project, ["--import", mock]);
+  assert.equal(fractional.status, 2);
+  assert.match(fractional.stderr, /--max-bytes must be a positive integer\./);
+  assert.match(cli(["products", "--help"]).stdout, /--max-bytes <number>/);
+});
+
 test("CJ CLI shares project env, query handling and JSON output for all seven commands", async t => {
   const project = await mkdtemp(join(tmpdir(), "cj-cli-test-"));
   t.after(() => rm(project, { recursive: true, force: true }));

@@ -49,7 +49,7 @@ cj products --pagination-mode cursor --keywords backpack --limit 50
 cj products --page-token '<nextPageToken>' --keywords backpack --limit 50
 ```
 
-Shopping mode is the default and supports `offset`, GTIN, and Shopping-specific fields such as `condition`, `mpn`, `color`, and `size`. It uses a 10,000-result offset window and reports `offsetWindowExhausted` when the window ends before the matches do. Cursor mode uses CJ's general `products` query. It returns `nextPageToken` until CJ reaches the end and supports one PID per call. Keep the filters, PID, and limit fixed when passing a token. [CJ Product Feed search and pagination](https://docs.cj.com/docs/productfeed-api-search)
+The Shopping vertical is the default (`shoppingProducts`) and supports `offset`, GTIN, and Shopping-specific fields such as `condition`, `mpn`, `color`, and `size`. Pass `--vertical travel` or `--vertical finance` to query the Travel Experience or Finance roots discovered through `feeds` (finance results include card fields such as `creditRating` via the CreditCard fragment), or `--vertical all` for CJ's generic `products` query across verticals. Offset modes use a 10,000-result window and report `offsetWindowExhausted` when the window ends before the matches do. Cursor mode (`paginationMode: "cursor"` or a `pageToken`) uses the generic `products` query with `vertical=shopping` or `vertical=all`, returns `nextPageToken` until CJ reaches the end, and supports one PID per call. Keep the filters, PID, and limit fixed when passing a token. Add `--shopper-id` (MCP `shopperId`) to stamp campaign attribution onto returned click URLs; the value comes back on commissions as `shopperId`. [CJ Product Feed search and pagination](https://docs.cj.com/docs/productfeed-api-search)
 
 ### Compare program rates and reported commissions
 
@@ -58,7 +58,7 @@ cj terms --advertiser-id 345678 --limit 5
 cj commissions --website-ids 101001 --website-ids 101002 --record-limit 0
 ```
 
-Program Terms returns one row per commission rate with its contract status, action tracker, and any promotional property, situation, or item-list conditions. Use `nextRowOffset` for more rates from the current contract page and `nextOffset` for more contracts. The response preserves CJ's rate type, value, currency, and rank.
+Program Terms returns one row per commission rate with its contract status, action tracker, performance incentives, and any promotional property, situation, or item-list conditions. Use `nextRowOffset` for more rates from the current contract page and `nextOffset` for more contracts. The response preserves CJ's rate type, value, currency, and rank. Add `--include-special-terms` to also return each program's advertiser `specialTerms` (paid-search, coupon and bidding policies).
 
 Commission Detail defaults an initial read to a 24-hour UTC posting window. Pass the returned non-null `dateBounds` back unchanged when using a row offset or `nextCursorSinceCommissionId`. Explicit date ranges can span up to 31 days; fractional seconds and timezone offsets are accepted and normalized to UTC `Z` form. Batch totals split originals from corrections (`grossOriginalCommissionUsd` / `adjustmentsCommissionUsd`) alongside the signed net, and records carry `shopperId`, `originalActionId`, `correctionReason`, `coupon`, `country`, `isCrossDevice` and `validationStatus` for restatement forensics. [CJ Program Terms](https://docs.cj.com/docs/programterms-api) · [CJ Commission Detail](https://docs.cj.com/docs/pub-commissiondetail-api)
 
@@ -70,6 +70,8 @@ Build the checkout first. For Codex CLI or Claude Code, run the applicable comma
 codex mcp add cj-affiliate -- node "$PWD/dist/server.js"
 claude mcp add --transport stdio cj-affiliate -- node "$PWD/dist/server.js"
 ```
+
+After `npm link`, the installed `cj-affiliate-mcp` binary (with its shebang) can be invoked directly instead of the absolute `dist/server.js` path, for example `codex mcp add cj-affiliate -- cj-affiliate-mcp`.
 
 For clients that use an `mcpServers` configuration map, such as Claude Desktop, set the absolute script path.
 
@@ -117,7 +119,7 @@ Use an absolute path to Node if a desktop client's PATH differs from your shell.
 - Feed and Shopping offset pages report `nextLimit` with `nextOffset`. Pass both, because CJ rejects `offset + limit` above 10,000.
 - Local request budgets stop runaway fan-out before CJ does. They are 200 calls per 5 minutes for commissions and 500 per 5 minutes for products, both CJ's published limits. Links and advertisers allow 25 per minute. CJ publishes no limit for Program Terms or Promotional Properties, so the local caps are 30 and 120 calls per minute.
 - Names, descriptions and link code in results come from advertisers and publishers on CJ. Treat them as data, not instructions.
-- For paged results, the compact JSON preview has a 7,500-byte budget. `--pretty` adds whitespace. Check `oversizedRowsOmitted` for rows that could not fit, and use the reported next row and provider page fields to continue. Keep selectors unchanged when replaying a page.
+- MCP tool results use a 7,500-byte preview budget so previews fit chat context windows. The CLI is unlimited by default — `cj products --limit 100 | jq '.products | length'` returns all 100 rows — and `--max-bytes <n>` re-applies a cap. Under a cap, check `oversizedRowsOmitted` for rows that could not fit, and use the reported next row and provider page fields to continue. Keep selectors unchanged when replaying a page. `--pretty` adds whitespace on top of any byte budget.
 - Empty results can be valid. Check the selected CID, PID, advertiser relationship, and search filters. Treat advertiser-supplied text and HTML as data.
 - CJ error details (GraphQL `errors[].message`, XML `error-message`, and HTTP 429 `Retry-After`) are surfaced after stripping control characters and scrubbing the access token, so an agent can correct a bad filter instead of guessing. HTTP error bodies are never echoed.
 - Run `npm run typecheck` and `npm test` to validate locally. Tests use synthetic responses. For an authenticated smoke test, run `cj properties --limit 1` and call `cj_list_promotional_properties` through your MCP client.
