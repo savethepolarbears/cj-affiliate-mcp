@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a bug in the CJ Affiliate CLI, MCP server, or agent skills
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste a real `CJ_PERSONAL_ACCESS_TOKEN`, CID, or PID. Use placeholder values.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - CLI (`cj ...`)
+        - MCP server (`cj-affiliate-mcp` / `dist/server.js`)
+        - Agent plugin / skill (`skills/*`)
+        - Packaging / installation
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "Node.js 26.x, macOS/Linux/Windows, client (Claude Code / Codex / Antigravity / OpenCode)"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps (sanitized)
+      description: Exact command or MCP tool arguments with placeholder IDs.
+    validations:
+      required: true

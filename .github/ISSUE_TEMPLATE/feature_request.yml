@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest a new CJ Affiliate API capability, CLI filter, MCP tool, or skill workflow
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or publisher workflow
+      description: What CJ Affiliate task are you trying to automate or inspect?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed CLI / MCP behavior
+      description: Reference the CJ Developer Portal API endpoint or GraphQL field if applicable.
+    validations:
+      required: false

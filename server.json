@@ -1,0 +1,52 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.savethepolarbears/cj-affiliate-mcp",
+  "title": "CJ Affiliate",
+  "description": "CJ Affiliate (Commission Junction) MCP server for products, links, terms, commissions & earnings.",
+  "version": "1.4.0",
+  "websiteUrl": "https://github.com/savethepolarbears/cj-affiliate-mcp#readme",
+  "repository": {
+    "url": "https://github.com/savethepolarbears/cj-affiliate-mcp",
+    "source": "github",
+    "id": "1492024515"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "cj-affiliate-mcp",
+      "version": "1.4.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "CJ_PERSONAL_ACCESS_TOKEN",
+          "description": "Personal Access Token from the CJ Developer Portal.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "CJ_PUBLISHER_CID",
+          "description": "Default CJ Affiliate publisher company ID (CID).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CJ_WEBSITE_PID",
+          "description": "Default CJ promotional property ID (PID) for attributed links.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CJ_ENABLE_WRITES",
+          "description": "Set to true to enable live promotional property create/update mutations (default false).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
+        }
+      ]
+    }
+  ]
+}
