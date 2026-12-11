@@ -6,7 +6,7 @@ Search CJ Affiliate (Commission Junction) products, find tracking links and coup
 
 ## Quick start
 
-Use Node.js 22 or later, npm, and a CJ publisher account. Create a personal access token in the CJ Developer Portal. [CJ authentication](https://developers.cj.com/authentication/overview)
+Use Node.js 26 or later, npm, and a CJ publisher account. Create a personal access token in the CJ Developer Portal. [CJ authentication](https://developers.cj.com/authentication/overview)
 
 From the repository checkout:
 
