@@ -5,7 +5,9 @@ import { commissionsInput, getCommissions, linksInput, publicError, searchLinks 
 import { loadCjEnvironment, projectVersion } from "./config.js";
 import {
   advertisersInput, feedsInput, listProductFeeds, lookupAdvertisers, productsInput, searchProducts,
+  propertiesInput, listPromotionalProperties,
 } from "./discovery.js";
+import { getProgramTerms, termsInput } from "./terms.js";
 
 type Field = {
   key: string;
@@ -16,7 +18,7 @@ type Field = {
 };
 
 function command<S extends z.ZodObject>(
-  description: string, schema: S, run: (input: z.output<S>) => Promise<string>,
+  description: string, schema: S, run: (input: z.output<S>) => Promise<Record<string, unknown>>,
 ) {
   const properties = z.toJSONSchema(schema, { io: "input" }).properties ?? {};
   const fields: Field[] = Object.entries(properties).map(([key, property]) => {
@@ -68,6 +70,8 @@ const commands = {
   links: command("Search CJ tracking links and coupons.", linksInput, searchLinks),
   feeds: command("List Shopping, Travel, and Finance product feeds.", feedsInput, listProductFeeds),
   products: command("Search Shopping products and request attributed click URLs.", productsInput, searchProducts),
+  properties: command("List promotional properties and find a tracking PID.", propertiesInput, listPromotionalProperties),
+  terms: command("Read contract commission rates and their property, situation and item-list conditions.", termsInput, getProgramTerms),
   advertisers: command("Look up advertisers, EPC, and commission rates.", advertisersInput, lookupAdvertisers),
 };
 
@@ -140,7 +144,7 @@ async function main([name, ...args]: string[]): Promise<void> {
     return;
   }
   const output = await parsed.run();
-  process.stdout.write((values.pretty ? JSON.stringify(JSON.parse(output), null, 2) : output) + "\n");
+  process.stdout.write(JSON.stringify(output, null, values.pretty ? 2 : undefined) + "\n");
 }
 
 main(process.argv.slice(2)).catch(error => {

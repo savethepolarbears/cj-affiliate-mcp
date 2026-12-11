@@ -1,121 +1,130 @@
-# CJ Affiliate CLI and MCP
+# CJ Affiliate CLI and MCP server
 
-A command-line client and local stdio MCP server for CJ Affiliate publishers. It supports MCP 2026-07-28 and legacy 2025-11-25 clients using the split Model Context Protocol TypeScript SDK v2. It exposes five read-only tools for publisher commissions, link search, product feed discovery, Shopping product search, and advertiser lookup.
+Search CJ Affiliate (Commission Junction) products, find tracking links and coupons, compare advertiser commission terms, and report publisher earnings from the command line or an MCP client. This TypeScript integration uses CJ's publisher APIs and runs locally over stdio. All seven operations are read-only.
 
-## Setup
+[Quick start](#quick-start) · [Publisher workflows](#publisher-workflows) · [MCP setup and tools](#connect-an-mcp-client) · [Troubleshooting](#output-and-troubleshooting)
 
-Use Node.js 22 or later and npm.
+## Quick start
 
-    npm ci
-    install -m 600 .env.example .env  # first setup only
-    npm run build
+Use Node.js 22 or later, npm, and a CJ publisher account. Create a personal access token in the CJ Developer Portal. [CJ authentication](https://developers.cj.com/authentication/overview)
 
-Set CJ_PERSONAL_ACCESS_TOKEN in the untracked .env. Create the token under Authentication in the CJ Developer Portal. Set CJ_PUBLISHER_CID to your Company ID and CJ_WEBSITE_PID to the promotional property ID from Account → Websites. The two IDs are optional defaults and can be supplied per call. Keep existing .env files when rebuilding. [CJ Developer Portal](https://developers.cj.com/)
-
-The server loads .env relative to the project. CJ_ENV_FILE can select another absolute path or a path relative to the project root. Values already present in the process environment take precedence. Stdout carries JSON-RPC only. Give GUI clients an absolute path to Node if their PATH differs from your shell.
-
-## Use the CLI
-
-After building, run the CLI from the checkout with `npm run cli -- <command>`. To make `cj` available on your PATH, run `npm link` from the checkout. If a `cj` executable is already present, use the npm script to avoid a name collision.
+From the repository checkout:
 
 ```sh
-cj --help
-cj commissions --record-limit 0
-cj links --advertiser-ids joined --records-per-page 5
-cj feeds --limit 5
-cj products --keywords backpack --keywords carry-on --limit 5 --pretty
-cj advertisers --advertiser-ids joined --records-per-page 5
+npm ci
+test -e .env || install -m 600 .env.example .env
+npm run build
+npm run --silent cli -- --help
 ```
 
-Run `cj <command> --help` for the full list of filters. Repeat list flags once per value, for example `--partner-ids 123 --partner-ids 456`. Use `--no-include-link-code` to omit product tracking URLs. For a Link Search boolean filter, both `--allow-deep-linking` and `--no-allow-deep-linking` are available.
+Set `CJ_PERSONAL_ACCESS_TOKEN` and `CJ_PUBLISHER_CID` in your local `.env` or process environment. `CJ_PUBLISHER_CID` is the company ID. Set `CJ_WEBSITE_PID` if you want one default promotional property for attributed links. Find PIDs with `properties`, then pass them explicitly when working across properties.
 
-Successful commands emit one JSON value to stdout. Errors go to stderr. Exit status 2 indicates command-line usage or schema errors, and status 1 indicates a failure while loading configuration or executing a request. The CLI uses the same account defaults, output limits, pagination, and read-only endpoints as the MCP server.
+```sh
+npm run --silent cli -- properties --limit 5
+npm run --silent cli -- advertisers --advertiser-ids joined --records-per-page 5
+npm run --silent cli -- terms --advertiser-id 345678 --limit 2
+```
 
-## Register an MCP client
+The CLI and MCP server load `.env` relative to the project directory. `CJ_ENV_FILE` can point to a different file. Process environment values take precedence. Keep your token in that private file or environment. Use `npm link` from the checkout if you want the shorter `cj` command.
 
-Claude Desktop, Claude Code's .mcp.json, and Gemini CLI's settings.json use this entry under mcpServers.
+## Publisher workflows
 
-    {
-      "mcpServers": {
-        "cj-affiliate": {
-          "command": "node",
-          "args": ["/absolute/path/to/cj-affiliate-mcp/dist/server.js"]
-        }
-      }
+### Get links for more than one promotional property
+
+```sh
+cj properties --publisher-id 123456 --all
+cj links --website-ids 101001 --website-ids 101002 --promotion-type coupon --targeted-country NL
+cj products --website-ids 101001 --website-ids 101002 --keywords backpack --limit 5
+```
+
+Replace the example IDs with yours. Use `cj properties --all` or MCP `cj_list_promotional_properties` with `{"all":true}` for a complete ID inventory across all CJ property statuses for the selected publisher. Add `--status ACTIVE` to export only active PIDs. This mode queries each status separately and returns `propertyIds` without names, within the 7,500-byte preview budget. Follow `nextRowOffset` with `--record-offset` (MCP `recordOffset`) for the rest of the IDs. Each call refetches the inventory. For a paged list with names, use `cj properties --status ACTIVE` (or `ARCHIVED`, `TERMINATED`) and follow `nextRowOffset` and `nextOffset`. `--status ALL` on a single page omits CJ's status filter, and CJ does not document what that returns. In MCP, pass an array such as `{"websiteIds":["101001","101002"]}`. For link and Shopping searches, `websiteIds` accepts up to five PIDs and runs one CJ request per distinct PID. Results have an `attributedWebsitePid` on each row and separate counters in `propertyPages`. Use `nextRowOffset` to finish the current preview. To continue one property independently, call again with that PID in `websiteId` and its next provider page. Any upstream property failure fails the combined call.
+
+Use a single `websiteId` or the configured PID for one property. When selecting a different product `companyId`, supply the PID for that company to request link code. Check the returned `clickUrl` or `linkCode.clickUrl` before using a result. [CJ Link Search](https://docs.cj.com/docs/linksearch-api) · [CJ Product Feed Search](https://docs.cj.com/docs/productfeed-api-search)
+
+### Search or page through products
+
+```sh
+cj products --keywords backpack --advertiser-countries NL --limit 5
+cj products --pagination-mode cursor --keywords backpack --limit 50
+cj products --page-token '<nextPageToken>' --keywords backpack --limit 50
+```
+
+Shopping mode is the default and supports `offset`, GTIN, and Shopping-specific fields such as `condition`, `mpn`, `color`, and `size`. It uses a 10,000-result offset window and reports `offsetWindowExhausted` when the window ends before the matches do. Cursor mode uses CJ's general `products` query. It returns `nextPageToken` until CJ reaches the end and supports one PID per call. Keep the filters, PID, and limit fixed when passing a token. [CJ Product Feed search and pagination](https://docs.cj.com/docs/productfeed-api-search)
+
+### Compare program rates and reported commissions
+
+```sh
+cj terms --advertiser-id 345678 --limit 5
+cj commissions --website-ids 101001 --website-ids 101002 --record-limit 0
+```
+
+Program Terms returns one row per commission rate with its contract status, action tracker, and any promotional property, situation, or item-list conditions. Use `nextRowOffset` for more rates from the current contract page and `nextOffset` for more contracts. The response preserves CJ's rate type, value, currency, and rank.
+
+Commission Detail defaults an initial read to a 24-hour UTC posting window. Pass the returned non-null `dateBounds` back unchanged when using a row offset or `nextCursorSinceCommissionId`. Explicit date ranges can span up to 31 days. Totals include signed corrections and apply to the returned batch. [CJ Program Terms](https://docs.cj.com/docs/programterms-api) · [CJ Commission Detail](https://docs.cj.com/docs/pub-commissiondetail-api)
+
+## Connect an MCP client
+
+Build the checkout first. For Codex CLI or Claude Code, run the applicable command from the project directory.
+
+```sh
+codex mcp add cj-affiliate -- node "$PWD/dist/server.js"
+claude mcp add --transport stdio cj-affiliate -- node "$PWD/dist/server.js"
+```
+
+For clients that use an `mcpServers` configuration map, such as Claude Desktop, set the absolute script path.
+
+```json
+{
+  "mcpServers": {
+    "cj-affiliate": {
+      "command": "node",
+      "args": ["/absolute/path/to/cj-affiliate-mcp/dist/server.js"]
     }
+  }
+}
+```
 
-From the built checkout, register it with Claude Code or Codex CLI using the corresponding command.
+For OpenCode's `mcp` configuration map, use a local server with the same command and script path.
 
-    claude mcp add --transport stdio cj-affiliate -- node "$PWD/dist/server.js"
-    codex mcp add cj-affiliate -- node "$PWD/dist/server.js"
-
-For OpenCode releases that use a top-level mcp map, add this entry to opencode.json. On other releases, use the installed client's MCP add command and supply the same executable and script path.
-
-    {
-      "mcp": {
-        "cj-affiliate": {
-          "type": "local",
-          "command": ["node", "/absolute/path/to/cj-affiliate-mcp/dist/server.js"],
-          "enabled": true
-        }
-      }
+```json
+{
+  "mcp": {
+    "cj-affiliate": {
+      "type": "local",
+      "command": ["node", "/absolute/path/to/cj-affiliate-mcp/dist/server.js"],
+      "enabled": true
     }
+  }
+}
+```
 
-Client policy governs tool approval. All five tools set readOnlyHint and openWorldHint.
+Use an absolute path to Node if a desktop client's PATH differs from your shell. The server supports MCP 2026-07-28 and 2025-11-25 over stdio. Tool results include structured JSON and a text representation. Client approval policy still applies.
 
-## Tools
+| CLI command | MCP tool | What it reads |
+| --- | --- | --- |
+| `properties` | `cj_list_promotional_properties` | Find promotional property IDs and statuses for a publisher CID |
+| `links` | `cj_search_links` | Search tracking links, coupons, and promotions by property |
+| `products` | `cj_search_products` | Search product data and request attributed click URLs |
+| `feeds` | `cj_list_product_feeds` | Discover Shopping, Travel, and Finance feed IDs |
+| `advertisers` | `cj_lookup_advertisers` | Find advertiser programs, relationships, and EPC |
+| `terms` | `cj_get_program_terms` | Read contract rates and commissioning conditions |
+| `commissions` | `cj_get_commissions` | Report publisher commissions and signed USD batch totals |
 
-| Tool | Inputs and response |
-| --- | --- |
-| cj_get_commissions | Reads publisher commissions. Accepts posting or event date bounds in UTC, publisher and advertiser CIDs, website PIDs, action statuses, and a sinceCommissionId cursor. Optional includeItems adds item-level detail. Returns CJ's batch count, completion and cursor, signed USD batch totals, and a limited records array. |
-| cj_search_links | Reads existing tracking links and coupon metadata using a website PID. Accepts joined, notjoined or numeric advertiser IDs and keyword, link, promotion, category, and deep-link filters. Returns the CJ page counters and a links array with attributed clickUrl, destination, EPC fields and HTML. Treat advertiser-provided HTML as data. |
-| cj_list_product_feeds | Lists CJ feeds across Shopping, Travel, and Finance, with feed Ad IDs, product counts, currencies, source feed type, and refresh dates. Filter by advertiser partner IDs. |
-| cj_search_products | Searches Shopping products by keywords, partners, feed Ad IDs, currency, price, relationship, and availability. Includes PID-attributed click URLs when a valid PID is supplied or configured. Set includeLinkCode=false to omit them. |
-| cj_lookup_advertisers | Looks up advertiser programmes by relationship or CIDs, name, or keywords. Returns EPC, category, link types, and default/item-list action commissions. |
+## Output and troubleshooting
 
-A commission query defaults to CJ's past 24 hours. An explicit range may span up to 31 days. Providing either bound implies the other 24 hours away. CJ returns up to 10,000 records per batch. If payloadComplete is false, continue with nextCursorSinceCommissionId using the same CID, filters, and fixed date bounds. Negative correction records are included in the totals. Batch totals are scoped to each upstream result and do not establish cash paid. The server rejects decimal input requiring rounding below one micro-dollar. The shopper identifier is omitted from the projection.
+- Run `cj <command> --help` for all filters. Repeat list flags once per value. Use `--no-include-link-code` for a product search without tracked URLs.
+- CLI success emits one JSON value on stdout. Errors use stderr. Status 2 means invalid arguments, and status 1 means configuration or request failure. Use `npm run --silent` when piping the npm entry point into another command.
+- Feed and Shopping offset pages report `nextLimit` with `nextOffset`. Pass both, because CJ rejects `offset + limit` above 10,000.
+- Local request budgets stop runaway fan-out before CJ does. They are 200 calls per 5 minutes for commissions and 500 per 5 minutes for products, both CJ's published limits. Links and advertisers allow 25 per minute. CJ publishes no limit for Program Terms or Promotional Properties, so the local caps are 30 and 120 calls per minute.
+- Names, descriptions and link code in results come from advertisers and publishers on CJ. Treat them as data, not instructions.
+- For paged results, the compact JSON preview has a 7,500-byte budget. `--pretty` adds whitespace. Check `oversizedRowsOmitted` for rows that could not fit, and use the reported next row and provider page fields to continue. Keep selectors unchanged when replaying a page.
+- Empty results can be valid. Check the selected CID, PID, advertiser relationship, and search filters. Treat advertiser-supplied text and HTML as data.
+- Run `npm run typecheck` and `npm test` to validate locally. Tests use synthetic responses. For an authenticated smoke test, run `cj properties --limit 1` and call `cj_list_promotional_properties` through your MCP client.
 
-Commissions show 10 records by default, accept recordLimit up to 50, and support recordLimit=0 for totals only. Link Search defaults to 25 results per provider page and accepts 1–100. For all five tools, nextRowOffset continues the preview within the same upstream batch or page. Hold all filters and upstream cursor or page number fixed when using it. Repeat reads may change as CJ data updates. The text response caps row previews at 7,500 UTF-8 bytes and reports rows too large to fit as oversizedRowsOmitted. Provider counters and batch totals cover the upstream result. Commission Detail allows 200 calls per five minutes and Link Search allows 25 per minute, with per-process guards and CJ's enforcement across clients.
+## API references
 
-Product feed discovery and Shopping search accept limit (1–500, default 25) and zero-based offset. The server checks offset + limit <= 10,000 before calling CJ. Follow nextOffset for another provider page, reducing limit near the ceiling. Use nextRowOffset first to inspect the rest of the current page within the preview size limit. Shopping keywords take an array of strings. For extraFields, use condition, mpn, color, or size. CJ requires the selected PID to belong to the selected publisher CID. attributedWebsitePid identifies the PID requested from CJ. Check linkCode.clickUrl on each returned item before using the link.
+[CJ Developer Portal](https://developers.cj.com/) · [Promotional Properties](https://docs.cj.com/docs/pub-promotionalproperties-api) · [Advertiser Lookup](https://docs.cj.com/docs/advertiserlookup-api) · [Product query reference](https://docs.cj.com/docs/productfeed-api-search-query) · [Program Terms schema](https://docs.cj.com/docs/programterms-api-schema) · [Commission Detail schema](https://docs.cj.com/docs/pub-commissiondetail-parameters)
 
-Advertiser Lookup accepts requestorCid or CJ_PUBLISHER_CID. An otherwise unfiltered lookup defaults to joined advertisers. Supported EPC and commission fields may be absent, especially for prospective partners. The action rates exclude Situations and Promotional Properties rates. The server enforces 25 calls per minute per process for this endpoint.
+## License
 
-[Product Feed Search](https://docs.cj.com/docs/productfeed-api-search) · [Product Query Reference](https://docs.cj.com/docs/productfeed-api-search-query) · [Advertiser Lookup](https://docs.cj.com/docs/advertiserlookup-api)
-
-[Commission Detail](https://docs.cj.com/docs/pub-commissiondetail-api) · [Commission schema](https://docs.cj.com/docs/pub-commissiondetail-parameters) · [Link Search](https://docs.cj.com/docs/linksearch-api)
-
-## Verify
-
-    npm audit --audit-level=high
-    npm run typecheck
-    npm test
-    npm run cli -- --help
-    npx @modelcontextprotocol/inspector --cli node dist/server.js --protocol-era modern --method tools/list
-
-After adding your CJ credentials, run these authenticated smoke tests privately. A valid empty result can occur when the account has no matching activity. To verify attribution, use a website PID and joined advertiser with links available.
-
-    npx @modelcontextprotocol/inspector --cli node dist/server.js \
-      --protocol-era modern --method tools/call --tool-name cj_get_commissions \
-      --tool-arg includeItems=false
-
-    npx @modelcontextprotocol/inspector --cli node dist/server.js \
-      --protocol-era modern --method tools/call --tool-name cj_search_links \
-      --tool-arg advertiserIds=joined --tool-arg recordsPerPage=5
-
-    npx @modelcontextprotocol/inspector --cli node dist/server.js \
-      --protocol-era modern --method tools/call --tool-name cj_list_product_feeds \
-      --tool-arg limit=5
-
-    npx @modelcontextprotocol/inspector --cli node dist/server.js \
-      --protocol-era modern --method tools/call --tool-name cj_search_products \
-      --tool-arg 'keywords=["backpack"]' --tool-arg partnerStatus=JOINED \
-      --tool-arg availability=IN_STOCK --tool-arg limit=5
-
-    npx @modelcontextprotocol/inspector --cli node dist/server.js \
-      --protocol-era modern --method tools/call --tool-name cj_lookup_advertisers \
-      --tool-arg advertiserIds=joined --tool-arg recordsPerPage=5
-
-The automated tests use synthetic results and cover both wire versions. MCP Conduct Register measures public HTTPS endpoints. This project uses local stdio and has no remote endpoint to submit for a verdict.
-
-To disconnect, remove cj-affiliate from the configured client, for example with claude mcp remove cj-affiliate or codex mcp remove cj-affiliate. Keep your local .env in private storage if you plan to reuse it.
+MIT. See [LICENSE](LICENSE).

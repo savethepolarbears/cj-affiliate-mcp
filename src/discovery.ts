@@ -1,6 +1,6 @@
 import * as z from "zod/v4";
 import {
-  advertiserPage, cjId, fail, formatRows, pageOffset, queryCj, readXml, requiredId, textFilter, xmlRow,
+  cjId, countryCode, exclusiveWebsiteIds, fail, formatRows, pageOffset, queryCj, readXmlPage, requiredId, textFilter, websiteIdsInput, xmlRow,
 } from "./cj.js";
 
 const MAX_OFFSET_WINDOW = 10_000;
@@ -10,6 +10,9 @@ const cataloguePage = {
   offset: z.number().int().min(0).max(MAX_OFFSET_WINDOW - 1).default(0),
   recordOffset: pageOffset,
 };
+const validCatalogueWindow = ({ offset, limit }: { offset: number; limit: number }) =>
+  offset + limit <= MAX_OFFSET_WINDOW;
+const windowError = { path: ["offset"], message: "CJ requires offset + limit <= 10000." };
 const price = z.number().nonnegative().finite().optional();
 const shoppingFields = ["condition", "mpn", "color", "size"] as const;
 
@@ -17,15 +20,21 @@ export const feedsInput = z.object({
   companyId: cjId.optional(),
   partnerIds: identifierList,
   ...cataloguePage,
-});
+}).refine(validCatalogueWindow, windowError);
 
 export const productsInput = z.object({
   companyId: cjId.optional(),
   websiteId: cjId.optional(),
+  websiteIds: websiteIdsInput,
+  paginationMode: z.enum(["offset", "cursor"]).default("offset"),
+  pageToken: z.string().min(1).max(4096).optional().describe("Use nextPageToken from a previous cursor-mode call."),
   includeLinkCode: z.boolean().default(true),
   keywords: z.array(z.string().trim().min(1).max(120)).min(1).max(20).optional(),
   partnerIds: identifierList,
   adIds: identifierList,
+  gtin: z.string().regex(/^\d{8,14}$/).optional(),
+  advertiserCountries: z.array(countryCode).min(1).max(25).optional(),
+  serviceableAreas: z.array(z.string().trim().min(1).max(80)).min(1).max(25).optional(),
   partnerStatus: z.enum(["JOINED", "NOT_JOINED"]).default("JOINED"),
   availability: z.enum(["IN_STOCK", "OUT_OF_STOCK", "PREORDER", "BACKORDER"]).optional(),
   currency: z.string().regex(/^[A-Z]{3}$/).optional(),
@@ -33,12 +42,118 @@ export const productsInput = z.object({
   highPrice: price,
   ...cataloguePage,
   extraFields: z.array(z.enum(shoppingFields)).max(shoppingFields.length).optional(),
+}).refine(validCatalogueWindow, windowError).refine(
+  ({ lowPrice, highPrice }) => lowPrice === undefined || highPrice === undefined || lowPrice <= highPrice,
+  { path: ["highPrice"], message: "highPrice must be at least lowPrice." },
+).refine(input => !input.websiteId || !input.websiteIds, exclusiveWebsiteIds).refine(
+  input => !input.websiteIds || input.includeLinkCode,
+  { path: ["websiteIds"], message: "websiteIds requires includeLinkCode." },
+).refine(
+  input => !(input.pageToken || input.paginationMode === "cursor") ||
+    (!input.offset && !input.gtin && !input.extraFields?.length && !input.websiteIds),
+  { path: ["paginationMode"], message: "Cursor mode requires a single PID and excludes offset, GTIN and Shopping extra fields." },
+);
+
+const propertyStatuses = ["ACTIVE", "ARCHIVED", "TERMINATED"] as const;
+const propertyStatus = z.enum(propertyStatuses);
+const maxInventorySize = 10_000;
+export const propertiesInput = z.object({
+  publisherId: cjId.optional().describe("Publisher company ID, or CJ_PUBLISHER_CID."),
+  all: z.boolean().default(false).describe("Fetch all matching PIDs across CJ pages. Defaults to all statuses. " +
+    "Page through the returned IDs with recordOffset."),
+  status: z.enum([...propertyStatuses, "ALL"]).optional()
+    .describe("Defaults to ACTIVE for a page, or ALL with all=true, which queries each status separately."),
+  search: textFilter.describe("Match a promotional property's name, description or PID."),
+  limit: z.number().int().min(1).max(100).optional(),
+  offset: z.number().int().min(0).max(2_147_483_647).default(0),
+  recordOffset: pageOffset,
+}).refine(
+  input => !input.all || !input.offset,
+  { path: ["all"], message: "An all-properties inventory must start at offset 0." },
+);
+
+const propertiesResult = z.object({
+  data: z.object({
+    promotionalProperties: z.object({
+      totalCount: z.number().int().nonnegative(),
+      resultList: z.array(z.object({
+        id: cjId,
+        publisherId: cjId,
+        name: z.string(),
+        status: propertyStatus,
+        isPrimary: z.boolean(),
+        propertyTypeDetails: z.object({ type: z.string() }),
+      })).max(100),
+    }),
+  }),
 });
+
+async function fetchPropertyPage(
+  publisherId: string, status: NonNullable<z.infer<typeof propertiesInput>["status"]>,
+  search: string | undefined, limit: number, offset: number,
+) {
+  const searchArg = search === undefined ? "" : ", search: " + JSON.stringify(search);
+  const statusArg = status === "ALL" ? "" : ", status: " + status;
+  const query = "{ promotionalProperties(publisherId: " + JSON.stringify(publisherId) + statusArg +
+    ", limit: " + limit + ", offset: " + offset + searchArg +
+    ") { totalCount resultList { id publisherId name status isPrimary propertyTypeDetails { type } } } }";
+  const parsed = propertiesResult.safeParse(await queryCj("properties", query));
+  if (!parsed.success) fail("CJ returned invalid promotional properties.");
+  const { totalCount, resultList } = parsed.data.data.promotionalProperties;
+  const count = resultList.length;
+  if (count > limit || (count > 0 && offset + count > totalCount) ||
+      resultList.some(property => BigInt(property.publisherId) !== BigInt(publisherId) ||
+        (status !== "ALL" && property.status !== status))) {
+    fail("CJ returned inconsistent promotional properties for the selected publisher.");
+  }
+  const nextOffset = count > 0 && offset + count < totalCount ? offset + count : null;
+  const properties = resultList.map(({ propertyTypeDetails, ...property }) => ({
+    ...property, propertyType: propertyTypeDetails.type,
+  }));
+  return { totalCount, count, nextOffset, properties };
+}
+
+export async function listPromotionalProperties(input: z.infer<typeof propertiesInput>): Promise<Record<string, unknown>> {
+  const publisherId = requiredId(input.publisherId ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
+  const { all, search, offset, recordOffset } = input;
+  const status = input.status ?? (all ? "ALL" : "ACTIVE");
+  const limit = input.limit ?? (all ? 100 : 10);
+  if (!all) {
+    const { properties, ...metadata } = await fetchPropertyPage(publisherId, status, search, limit, offset);
+    return formatRows({ publisherId, ...metadata, offset, limit }, "properties", properties, recordOffset, limit);
+  }
+  // CJ does not document what an omitted status returns, so ALL queries each status explicitly.
+  const statuses = status === "ALL" ? propertyStatuses : [status];
+  const ids = new Set<string>();
+  let totalCount = 0;
+  for (const current of statuses) {
+    const head = await fetchPropertyPage(publisherId, current, search, limit, 0);
+    totalCount += head.totalCount;
+    if (totalCount > maxInventorySize) {
+      fail("CJ matched more than 10,000 properties. Fetch pages with a single status or narrow the search.");
+    }
+    let page = head;
+    for (;;) {
+      if (page.totalCount !== head.totalCount) fail("CJ property counts changed during the inventory. Retry the request.");
+      for (const property of page.properties) {
+        if (ids.has(property.id)) fail("CJ repeated a property during the inventory. Retry the request.");
+        ids.add(property.id);
+      }
+      if (page.nextOffset === null) break;
+      page = await fetchPropertyPage(publisherId, current, search, limit, page.nextOffset);
+    }
+  }
+  if (ids.size !== totalCount) fail("CJ returned an incomplete property inventory. Retry the request.");
+  const propertyIds = [...ids];
+  return formatRows({ publisherId, status, count: ids.size, totalCount },
+    "propertyIds", propertyIds, recordOffset, propertyIds.length);
+}
 
 export const advertisersInput = z.object({
   requestorCid: cjId.optional(),
   advertiserIds: z.string().max(350).regex(/^(joined|notjoined|\d+(,\d+)*)$/i).optional(),
   advertiserName: textFilter,
+  mobileTrackingCertified: z.boolean().optional(),
   keywords: textFilter,
   pageNumber: z.number().int().min(1).default(1),
   recordsPerPage: z.number().int().min(1).max(100).default(25),
@@ -49,16 +164,13 @@ const catalogResult = z.object({
   data: z.record(z.string(), z.object({
     totalCount: z.number().int().nonnegative(),
     count: z.number().int().min(0).max(500),
+    nextPage: z.string().min(1).max(4096).nullish(),
     resultList: z.array(z.record(z.string(), z.unknown())).max(500),
   })),
 });
 
-function checkWindow(offset: number, limit: number): void {
-  if (offset + limit > MAX_OFFSET_WINDOW) fail("CJ requires offset + limit <= 10000.");
-}
-
 async function catalogueQuery(
-  name: "productFeeds" | "shoppingProducts",
+  name: "productFeeds" | "shoppingProducts" | "products",
   args: Record<string, string | number | string[] | undefined>,
   selection: string,
   enums: { partnerStatus?: string; availability?: string } = {},
@@ -70,7 +182,7 @@ async function catalogueQuery(
     if (value !== undefined) literals.push(key + ": " + value);
   }
   const payload = await queryCj("products", "{ " + name + "(" + literals.join(", ") +
-    ") { totalCount count resultList { " + selection + " } } }");
+    ") { totalCount count " + (name === "products" ? "nextPage " : "") + "resultList { " + selection + " } } }");
   const parsed = catalogResult.safeParse(payload);
   const page = parsed.success ? parsed.data.data[name] : undefined;
   if (!page || page.count !== page.resultList.length || page.count > page.totalCount) {
@@ -81,15 +193,17 @@ async function catalogueQuery(
 
 function pagination(totalCount: number, count: number, offset: number, limit: number) {
   const next = offset + count;
+  const nextOffset = count > 0 && next < totalCount && next < MAX_OFFSET_WINDOW ? next : null;
   return {
-    totalCount, count, offset, limit,
-    nextOffset: count > 0 && next < totalCount && next < MAX_OFFSET_WINDOW ? next : null,
+    totalCount, count, offset, limit, nextOffset,
+    // CJ rejects offset + limit > 10000, so shrink the next page near the window edge.
+    nextLimit: nextOffset === null ? null : Math.min(limit, MAX_OFFSET_WINDOW - nextOffset),
+    offsetWindowExhausted: next >= MAX_OFFSET_WINDOW && next < totalCount,
   };
 }
 
-export async function listProductFeeds(input: z.infer<typeof feedsInput>): Promise<string> {
+export async function listProductFeeds(input: z.infer<typeof feedsInput>): Promise<Record<string, unknown>> {
   const { offset, limit, partnerIds, recordOffset } = input;
-  checkWindow(offset, limit);
   const companyId = requiredId(input.companyId ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
   const result = await catalogueQuery("productFeeds", { companyId, partnerIds, limit, offset },
     "adId feedName advertiserId advertiserName advertiserCountry productCount currency language sourceFeedType lastUpdated");
@@ -97,29 +211,48 @@ export async function listProductFeeds(input: z.infer<typeof feedsInput>): Promi
     "resultList", result.resultList, recordOffset, limit);
 }
 
-export async function searchProducts(input: z.infer<typeof productsInput>): Promise<string> {
+export async function searchProducts(input: z.infer<typeof productsInput>): Promise<Record<string, unknown>> {
   const { offset, limit, lowPrice, highPrice, recordOffset } = input;
-  checkWindow(offset, limit);
-  if (lowPrice !== undefined && highPrice !== undefined && highPrice < lowPrice) {
-    fail("highPrice must be at least lowPrice.");
-  }
   const companyId = requiredId(input.companyId ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
-  const fallbackPid = cjId.safeParse(process.env.CJ_WEBSITE_PID?.trim());
-  const pid = input.includeLinkCode ? input.websiteId ?? (fallbackPid.success ? fallbackPid.data : null) : null;
-  const fields = [
-    "id catalogId title description advertiserId advertiserName advertiserCountry brand gtin imageLink availability",
-    "price { amount currency } salePrice { amount currency }",
-    ...new Set(input.extraFields),
-  ];
-  if (pid !== null) fields.push("linkCode(pid: " + JSON.stringify(pid) + ") { clickUrl }");
-  const result = await catalogueQuery("shoppingProducts", {
-    companyId, offset, limit, lowPrice, highPrice, currency: input.currency,
-    keywords: input.keywords, partnerIds: input.partnerIds, adIds: input.adIds,
-  }, fields.join(" "), { partnerStatus: input.partnerStatus, availability: input.availability });
-  return formatRows({
-    ...pagination(result.totalCount, result.count, offset, limit),
-    attributedWebsitePid: pid,
-  }, "products", result.resultList, recordOffset, limit);
+  const configuredCid = process.env.CJ_PUBLISHER_CID?.trim();
+  const useConfiguredPid = input.companyId === undefined || companyId === configuredCid;
+  const fallbackPid = useConfiguredPid ? process.env.CJ_WEBSITE_PID?.trim() : undefined;
+  const requestedPid = input.websiteId ?? fallbackPid;
+  const pid = input.includeLinkCode && !input.websiteIds && requestedPid
+    ? requiredId(requestedPid, "CJ_WEBSITE_PID")
+    : null;
+  const useCursor = Boolean(input.pageToken) || input.paginationMode === "cursor";
+  const pages = [];
+  for (const propertyId of new Set(input.websiteIds ?? [pid])) {
+    const fields = [
+      "id catalogId title description advertiserId advertiserName advertiserCountry",
+      useCursor ? "" : "brand gtin imageLink availability",
+      "price { amount currency } salePrice { amount currency }",
+      ...new Set(input.extraFields),
+    ];
+    if (propertyId !== null) fields.push("linkCode(pid: " + JSON.stringify(propertyId) + ") { clickUrl }");
+    const result = await catalogueQuery(useCursor ? "products" : "shoppingProducts", {
+      companyId, offset: useCursor ? undefined : offset, page: input.pageToken,
+      limit, lowPrice, highPrice, currency: input.currency,
+      keywords: input.keywords, partnerIds: input.partnerIds, adIds: input.adIds,
+      gtin: input.gtin, advertiserCountries: input.advertiserCountries, serviceableAreas: input.serviceableAreas,
+    }, fields.filter(Boolean).join(" "), { partnerStatus: input.partnerStatus, availability: input.availability });
+    if (useCursor && result.nextPage && result.nextPage === input.pageToken) {
+      fail("CJ returned a non-advancing product page token.");
+    }
+    const metadata = useCursor
+      ? { totalCount: result.totalCount, count: result.count, limit, nextPageToken: result.nextPage ?? null }
+      : pagination(result.totalCount, result.count, offset, limit);
+    pages.push({ pid: propertyId, metadata, products: result.resultList });
+  }
+  if (!input.websiteIds) {
+    const page = pages[0]!;
+    return formatRows({ ...page.metadata, attributedWebsitePid: page.pid },
+      "products", page.products, recordOffset, limit);
+  }
+  const products = pages.flatMap(page => page.products.map(product => ({ ...product, attributedWebsitePid: page.pid })));
+  return formatRows({ propertyPages: pages.map(page => ({ websiteId: page.pid, ...page.metadata })) },
+    "products", products, recordOffset, products.length);
 }
 
 function xmlObject(value: unknown) {
@@ -174,26 +307,19 @@ function normaliseAdvertiser(advertiser: Record<string, unknown>) {
   };
 }
 
-export async function lookupAdvertisers(input: z.infer<typeof advertisersInput>): Promise<string> {
+export async function lookupAdvertisers(input: z.infer<typeof advertisersInput>): Promise<Record<string, unknown>> {
   const { advertiserName, keywords, pageNumber, recordsPerPage, recordOffset } = input;
   const requestorCid = requiredId(input.requestorCid ?? process.env.CJ_PUBLISHER_CID?.trim(), "CJ_PUBLISHER_CID");
-  const ids = input.advertiserIds?.toLowerCase() ?? (advertiserName || keywords ? undefined : "joined");
-  const root = await readXml("advertisers", {
+  const hasSearchFilter = advertiserName || keywords || input.mobileTrackingCertified !== undefined;
+  const ids = input.advertiserIds?.toLowerCase() ?? (hasSearchFilter ? undefined : "joined");
+  const { rows, metadata } = await readXmlPage("advertisers", "advertiser", {
     "requestor-cid": requestorCid,
     "advertiser-ids": ids,
     "advertiser-name": advertiserName,
+    "mobile-tracking-certified": input.mobileTrackingCertified,
     keywords,
     "page-number": pageNumber,
     "records-per-page": recordsPerPage,
-  });
-  const parsed = advertiserPage.safeParse(root.advertisers);
-  if (!parsed.success || parsed.data["records-returned"] !== parsed.data.advertiser.length) {
-    fail("CJ Advertiser Lookup returned inconsistent pagination metadata.");
-  }
-  const page = parsed.data;
-  return formatRows({
-    totalMatched: page["total-matched"],
-    recordsReturned: page["records-returned"],
-    pageNumber: page["page-number"],
-  }, "advertisers", page.advertiser.map(normaliseAdvertiser), recordOffset, recordsPerPage);
+  }, recordsPerPage, ["actions.action", "actions.action.commission.itemlist", "link-types.link-type"]);
+  return formatRows(metadata, "advertisers", rows.map(normaliseAdvertiser), recordOffset, recordsPerPage);
 }

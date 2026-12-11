@@ -19,7 +19,7 @@ function cli(args, project = root, imports = []) {
 test("CJ CLI help and version work without credentials", () => {
   const result = cli([]);
   assert.equal(result.status, 0, result.stderr);
-  for (const command of ["commissions", "links", "feeds", "products", "advertisers"]) {
+  for (const command of ["commissions", "links", "feeds", "products", "advertisers", "properties", "terms"]) {
     assert.match(result.stdout, new RegExp(command));
   }
   const help = cli(["products", "--help"]);
@@ -44,7 +44,7 @@ test("CJ CLI rejects unknown commands, flags, invalid numbers and conflicting sw
   }
 });
 
-test("CJ CLI shares project env, query handling and JSON output for all five commands", async t => {
+test("CJ CLI shares project env, query handling and JSON output for all seven commands", async t => {
   const project = await mkdtemp(join(tmpdir(), "cj-cli-test-"));
   t.after(() => rm(project, { recursive: true, force: true }));
   await cp(join(root, "dist"), join(project, "dist"), { recursive: true });
@@ -55,7 +55,8 @@ test("CJ CLI shares project env, query handling and JSON output for all five com
   function fakeFetch(url, options) {
     if (options.headers.get("authorization") !== "Bearer synthetic-cli") return Promise.resolve(new Response(null, { status: 401 }));
     if (url.hostname === "link-search.api.cj.com") {
-      if (url.searchParams.get("website-id") !== "992" || url.searchParams.get("allow-deep-linking") !== "false") {
+      if (url.searchParams.get("website-id") !== "992" || url.searchParams.get("allow-deep-linking") !== "false" ||
+          url.searchParams.get("targeted-country") !== "NL") {
         return Promise.resolve(new Response(null, { status: 400 }));
       }
       return Promise.resolve(new Response('<cj-api><links total-matched="0" records-returned="0" page-number="1"/></cj-api>'));
@@ -65,6 +66,43 @@ test("CJ CLI shares project env, query handling and JSON output for all five com
       return Promise.resolve(new Response('<cj-api><advertisers total-matched="0" records-returned="0" page-number="1"/></cj-api>'));
     }
     const query = JSON.parse(options.body).query;
+    if (url.hostname === "programs.api.cj.com" &&
+        query.includes('contracts(publisherId: "991", limit: 1, offset: 0, filters: {advertiserId: "101"}')) {
+      return Promise.resolve(Response.json({ data: { publisher: { contracts: {
+        totalCount: 2, count: 1, resultList: [{
+          advertiserId: "101", startTime: null, endTime: null, status: "ACTIVE",
+          programTerms: { id: "111", name: "Example terms", actionTerms: [{
+            id: "1", actionTracker: { id: "2", name: "Online Sale", type: "SALE" },
+            referralPeriod: 30, referralOccurrences: 1, lockingMethod: null,
+            commissions: [
+              { rank: 1, promotionalProperties: [{ id: "992", name: "Example Website" }],
+                situation: { id: "99", name: "Example situation" }, rate: { type: "PERCENTAGE", value: "12" } },
+              { rank: 2, rate: { type: "PERCENTAGE", value: "5" } },
+            ],
+          }] },
+        }],
+      } } } }));
+    }
+    if (url.hostname === "accounts.api.cj.com" &&
+        query.split("{").length !== query.split("}").length) {
+      return Promise.resolve(new Response(null, { status: 400 }));
+    }
+    if (url.hostname === "accounts.api.cj.com") {
+      const status = /status: (\w+)/.exec(query)?.[1];
+      const offset = Number(/offset: (\d+)/.exec(query)[1]);
+      const limit = Number(/limit: (\d+)/.exec(query)[1]);
+      const properties = [
+        { id: "992", publisherId: "991", status: "ACTIVE", name: "Example Website", isPrimary: true },
+        { id: "995", publisherId: "991", status: "ACTIVE", name: "Example", isPrimary: false },
+        { id: "993", publisherId: "991", status: "ARCHIVED", name: "Example", isPrimary: false },
+        { id: "994", publisherId: "991", status: "TERMINATED", name: "Example", isPrimary: false },
+      ].filter(property => !status || property.status === status);
+      return Promise.resolve(Response.json({ data: { promotionalProperties: {
+        totalCount: properties.length, resultList: properties.slice(offset, offset + limit).map(property => ({
+          ...property, propertyTypeDetails: { type: "WEBSITE" },
+        })),
+      } } }));
+    }
     if (query.includes('forPublishers: ["991"]')) {
       return Promise.resolve(Response.json({ data: { publisherCommissions: {
         count: 0, payloadComplete: true, maxCommissionId: null, records: [],
@@ -82,7 +120,7 @@ test("CJ CLI shares project env, query handling and JSON output for all five com
   await writeFile(mock, "globalThis.fetch = " + fakeFetch.toString());
   for (const [args, outputKey] of [
     [["commissions"], "records"],
-    [["links", "--no-allow-deep-linking"], "links"],
+    [["links", "--no-allow-deep-linking", "--targeted-country", "nl"], "links"],
     [["feeds"], "resultList"],
     [["products", "--keywords", "backpack", "--keywords", "carry-on", "--limit", "2", "--pretty"], "products"],
     [["advertisers"], "advertisers"],
@@ -93,6 +131,26 @@ test("CJ CLI shares project env, query handling and JSON output for all five com
     assert.deepEqual(JSON.parse(result.stdout)[outputKey], []);
     if (args.includes("--pretty")) assert.ok(result.stdout.includes("\n  "));
   }
+  const properties = cli(["properties", "--limit", "1"], project, ["--import", mock]);
+  assert.equal(properties.status, 0, properties.stderr);
+  const page = JSON.parse(properties.stdout);
+  assert.equal(page.nextOffset, 1);
+  assert.equal(page.properties[0].id, "992");
+  assert.equal(page.properties[0].propertyType, "WEBSITE");
+  const inventory = cli(["properties", "--all", "--limit", "1"], project, ["--import", mock]);
+  assert.equal(inventory.status, 0, inventory.stderr);
+  const inventoryPage = JSON.parse(inventory.stdout);
+  assert.deepEqual(inventoryPage.propertyIds, ["992", "995", "993", "994"]);
+  assert.equal(inventoryPage.totalCount, 4);
+  assert.equal(inventoryPage.nextRowOffset, null);
+  const terms = cli(["terms", "--advertiser-id", "101", "--limit", "1"], project, ["--import", mock]);
+  assert.equal(terms.status, 0, terms.stderr);
+  const ratePage = JSON.parse(terms.stdout);
+  assert.equal(ratePage.nextOffset, 1);
+  assert.equal(ratePage.termRowCount, 2);
+  assert.equal(ratePage.terms[0].commission.promotionalProperties[0].id, "992");
+  assert.equal(ratePage.terms[0].commission.situation.id, "99");
+  assert.equal(ratePage.terms[1].commission.rate.value, "5");
   const failure = cli(["products", "--keywords", "no match"], project, ["--import", mock]);
   assert.equal(failure.status, 1, failure.stderr);
   assert.equal(failure.stdout, "");
