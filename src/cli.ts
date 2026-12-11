@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import * as z from "zod/v4";
-import { commissionsInput, getCommissions, linksInput, publicError, searchLinks, type OutputOptions } from "./cj.js";
+import { CjError, commissionsInput, getCommissions, linksInput, publicError, searchLinks, type OutputOptions } from "./cj.js";
+import { analyzeEarnings, buildDeepLink, deepLinkInput, earningsReportInput, getItemList, itemListInput } from "./analytics.js";
+import { createPromotionalProperty, createPropertyInput, updatePromotionalProperty, updatePropertyInput } from "./properties-write.js";
 import { inspectCjEnvironment, loadCjEnvironment, projectVersion } from "./config.js";
 import {
   advertisersInput, feedsInput, listProductFeeds, lookupAdvertisers, productsInput, searchProducts,
@@ -35,7 +37,7 @@ function command<S extends z.ZodObject>(
   return {
     description,
     fields,
-    parse: (options: Record<string, unknown>, maxBytes?: number) => {
+    parse: (options: Record<string, unknown>, maxBytes?: number, allowWrites = false) => {
       const input: Record<string, unknown> = {};
       for (const { key, flag, type } of fields) {
         const positive = options[flag];
@@ -55,7 +57,7 @@ function command<S extends z.ZodObject>(
         });
         return { error: issues.join("\n") };
       }
-      return { run: () => run(result.data, { maxBytes: maxBytes ?? Infinity }) };
+      return { run: () => run(result.data, { maxBytes: maxBytes ?? Infinity, allowWrites }) };
     },
   };
 }
@@ -66,22 +68,30 @@ function parseNumber(value: unknown): number {
 }
 
 const commands = {
+  report: command("Aggregate up to 366 days of earnings by referringUrl, shopperId, advertiser, PID, or month.", earningsReportInput, analyzeEarnings),
   commissions: command("Read publisher commissions and signed USD batch totals.", commissionsInput, getCommissions),
   links: command("Search CJ tracking links and coupons.", linksInput, searchLinks),
+  deeplink: command("Build a domain-verified CJ deep link with optional sid.", deepLinkInput, input => buildDeepLink(input)),
   feeds: command("List Shopping, Travel, and Finance product feeds.", feedsInput, listProductFeeds),
   products: command("Search CJ products across Shopping, Travel and Finance verticals and request attributed click URLs.", productsInput, searchProducts),
-  properties: command("List promotional properties and find a tracking PID.", propertiesInput, listPromotionalProperties),
+  properties: command("List promotional properties (URLs, models, tags) and find a tracking PID.", propertiesInput, listPromotionalProperties),
+  "create-property": command("Create a CJ promotional property (needs CJ_ENABLE_WRITES=true, --enable-writes, or --dry-run).", createPropertyInput,
+    (input, opts) => createPromotionalProperty(input, Boolean(opts?.allowWrites))),
+  "update-property": command("Update a CJ promotional property via read-modify-write (needs CJ_ENABLE_WRITES=true, --enable-writes, or --dry-run).", updatePropertyInput,
+    (input, opts) => updatePromotionalProperty(input, Boolean(opts?.allowWrites))),
   terms: command("Read contract commission rates and their property, situation and item-list conditions.", termsInput, getProgramTerms),
+  "item-list": command("Inspect SKUs inside an advertiser itemListId from Program Terms.", itemListInput, getItemList),
   advertisers: command("Look up advertisers, EPC, and commission rates.", advertisersInput, lookupAdvertisers),
 };
 
 function help(name?: string, selected?: (typeof commands)[keyof typeof commands]): void {
   if (!selected) {
+    const width = Math.max(...Object.keys(commands).map(key => key.length), "doctor".length) + 2;
     process.stdout.write([
       "Usage: cj <command> [options]",
       "",
-      ...Object.entries(commands).map(([key, value]) => "  " + key.padEnd(14) + value.description),
-      "  doctor        Verify .env permissions, credentials, and live CJ API connectivity.",
+      ...Object.entries(commands).map(([key, value]) => "  " + key.padEnd(width) + value.description),
+      "  " + "doctor".padEnd(width) + "Verify .env permissions, credentials, and live CJ API connectivity.",
       "",
       "Run cj <command> --help for filters. Use --version to display the version.",
     ].join("\n") + "\n");
@@ -102,6 +112,8 @@ function help(name?: string, selected?: (typeof commands)[keyof typeof commands]
     "",
     ...options,
     "  --max-bytes <number>  Maximum output bytes (default: unlimited).",
+    ...(name === "create-property" || name === "update-property"
+      ? ["  --enable-writes  Allow the live CJ write (otherwise only --dry-run is accepted)."] : []),
     "  --pretty  Indent the JSON response.",
     "  --help, -h  Show this help.",
   ].join("\n") + "\n");
@@ -151,7 +163,9 @@ async function runDoctor(args: string[]): Promise<void> {
       apiProbe = { ok: true, activePropertyTotalCount: probe.totalCount ?? 0 };
     } catch (error) {
       apiProbe = { ok: false, error: publicError(error) };
-      process.exitCode = 1;
+      process.exitCode = error instanceof CjError
+        ? error.kind === "validation" ? 2 : error.kind === "auth" ? 3 : error.kind === "rate_limit" ? 11 : 1
+        : 1;
     }
   }
   process.stdout.write(JSON.stringify({ version: projectVersion(), ...envReport, apiProbe }, null, values.pretty ? 2 : undefined) + "\n");
@@ -171,6 +185,10 @@ async function main([name, ...args]: string[]): Promise<void> {
     pretty: { type: "boolean" },
     "max-bytes": { type: "string" },
   };
+  // --enable-writes only exists on the write commands; elsewhere it is an unknown option.
+  if (name === "create-property" || name === "update-property") {
+    options["enable-writes"] = { type: "boolean" };
+  }
   for (const { flag, type } of selected.fields) {
     options[flag] = type === "boolean" ? { type: "boolean" } : { type: "string", multiple: type === "array" };
     if (type === "boolean") options["no-" + flag] = { type: "boolean" };
@@ -191,7 +209,7 @@ async function main([name, ...args]: string[]): Promise<void> {
       return usageError("--max-bytes must be a positive integer. Run cj " + name + " --help.");
     }
   }
-  const parsed = selected.parse(values, maxBytes);
+  const parsed = selected.parse(values, maxBytes, Boolean(values["enable-writes"]));
   if ("error" in parsed && parsed.error !== undefined) return usageError(parsed.error);
   try {
     loadCjEnvironment();
@@ -206,5 +224,13 @@ async function main([name, ...args]: string[]): Promise<void> {
 
 main(process.argv.slice(2)).catch(error => {
   process.stderr.write(publicError(error) + "\n");
+  // Map CjError.kind to deterministic exit codes (2 validation, 3 auth/write-gate,
+  // 11 rate limit, 1 other) so autonomous loops can branch without scraping stderr.
+  if (error instanceof CjError) {
+    process.exitCode = error.kind === "validation" ? 2
+      : error.kind === "auth" ? 3
+        : error.kind === "rate_limit" ? 11 : 1;
+    return;
+  }
   process.exitCode = 1;
 });

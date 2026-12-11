@@ -2,12 +2,19 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "cj-affiliate",
   "displayName": "CJ Affiliate",
-  "version": "1.3.0",
-  "description": "Read-only CJ Affiliate publisher MCP server and workflow skills for advertiser research, tracked links, contract rates, and commission auditing.",
+  "version": "1.4.0",
+  "description": "CJ Affiliate publisher MCP server, CLI, and workflow skills for advertiser research, tracked link and product discovery, contract rate comparison, commission auditing, and earnings analytics. Read-only by default; promotional property writes require explicit opt-in.",
   "homepage": "https://github.com/savethepolarbears/cj-affiliate-mcp#readme",
   "repository": "https://github.com/savethepolarbears/cj-affiliate-mcp",
   "license": "MIT",
-  "keywords": ["affiliate", "cj", "commissions", "mcp", "products", "tracking-links"],
+  "keywords": [
+    "affiliate",
+    "cj",
+    "commissions",
+    "mcp",
+    "products",
+    "tracking-links"
+  ],
   "suggestedPrompts": [
     "Find the active CJ tracking PID for my website",
     "Compare commission terms for a CJ advertiser",

@@ -15,6 +15,9 @@ Only the latest commit on `main` receives security fixes.
 
 ## Scope
 
-This project is a read-only client for CJ Affiliate APIs. It reads `CJ_PERSONAL_ACCESS_TOKEN`
-from the local environment and sends it only to CJ API hosts. Issues in CJ's own APIs should be
-reported to CJ.
+This project is a read-only client for CJ Affiliate APIs by default. The only write operations are
+the CJ Promotional Property GraphQL mutations (`createPromotionalProperty` /
+`updatePromotionalProperty` on `accounts.api.cj.com`), which require explicit local opt-in via
+`CJ_ENABLE_WRITES=true` in the server process environment or `--enable-writes` on the CLI
+(`--dry-run` previews never write). It reads `CJ_PERSONAL_ACCESS_TOKEN` from the local environment
+and sends it only to CJ API hosts. Issues in CJ's own APIs should be reported to CJ.

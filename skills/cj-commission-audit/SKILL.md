@@ -18,7 +18,7 @@ Follow deterministic financial accounting rules when querying `cj_get_commission
 - Choose the timestamp axis deliberately:
   - **Financial / Payout Reconciliation:** Filter with `sincePostingDate` and `beforePostingDate`.
   - **Conversion / Traffic Velocity Analysis:** Filter with `sinceEventDate` and `beforeEventDate`.
-- Fractional seconds and timezone offsets are accepted and normalized to UTC `Z` form. Each window must be strictly positive and at most 31 days. For multi-month audits, partition into contiguous non-overlapping `<= 31`-day intervals (`[t0, t1)`, `[t1, t2)`).
+- Fractional seconds and timezone offsets are accepted and normalized to UTC `Z` form. Each window must be strictly positive and at most 31 days. For multi-month audits, partition into contiguous non-overlapping `<= 31`-day intervals (`[t0, t1)`, `[t1, t2)`) — or call `cj_analyze_earnings`, which performs that partitioning (up to 366 days), follows `sinceCommissionId` cursors, and rolls up by `referringUrl`, `shopperId`, advertiser, PID, status, day, or month. Its `dateAxis: "locking"` mode filters on locking dates for payout forecasting; check `truncatedByMaxBatches` before trusting totals.
 
 ## 2. Separate Batch Totals from Row Previews
 

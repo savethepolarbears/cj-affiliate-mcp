@@ -36,13 +36,26 @@ export const commissionsInput = z.object({
   beforePostingDate: timestamp.optional(),
   sinceEventDate: timestamp.optional(),
   beforeEventDate: timestamp.optional(),
+  sinceLockingDate: timestamp.optional()
+    .describe("Filter by payout locking date (UTC ISO-8601). Use with beforeLockingDate to forecast an upcoming payout cycle."),
+  beforeLockingDate: timestamp.optional(),
   advertiserIds: z.array(cjId).min(1).max(50).optional(),
   websiteIds: z.array(cjId).min(1).max(50).optional(),
+  adIds: z.array(cjId).min(1).max(50).optional().describe("Restrict to commissions from specific CJ ad/link IDs."),
+  commissionIds: z.array(cjId).min(1).max(50).optional()
+    .describe("Look up specific commission IDs directly; no date window is required."),
   actionStatuses: z.array(z.enum(["new", "extended", "locked", "closed"])).min(1).max(4).optional(),
   actionTypes: z.array(z.enum(["bonus", "click", "imp", "item_lead", "item_sale", "perf_inc", "sim_lead", "sim_sale"])).min(1).max(8).optional(),
+  lockingMethods: z.array(z.enum(["IMMEDIATE", "FIXED_DATE", "OPEN_ENDED", "FIXED_DURATION"])).min(1).max(4).optional(),
   validationStatuses: z.array(z.enum(["PENDING", "ACCEPTED", "DECLINED", "AUTOMATED"])).min(1).max(4).optional(),
   sinceCommissionId: cjId.optional().describe("Use maxCommissionId from the previous CJ batch."),
   includeItems: z.boolean().default(false),
+  includeSituations: z.boolean().default(false)
+    .describe("Include situationDetails (contract situations that applied, e.g. New vs Existing Customer). Slower for CJ to resolve."),
+  includeDeviceFunnel: z.boolean().default(false)
+    .describe("Include initiating/concluding browser and device fields for cross-device funnel analysis."),
+  verticalPreset: z.enum(["none", "travel", "finance", "retail"]).default("none")
+    .describe("Request a curated subset of advertiser verticalAttributes (travel bookings, finance applications, retail items)."),
   recordOffset: pageOffset.describe("Inspect another slice of the same batch. Keep filters and cursor fixed."),
   recordLimit: z.number().int().min(0).max(50).default(10).describe("Rows to show. Set 0 for batch totals only."),
 });
@@ -104,16 +117,37 @@ export const linksInput = z.object({
 
 const commissionRecord = z.looseObject({
   commissionId: cjId,
+  orderId: z.string().nullish(),
   original: z.boolean(),
-  pubCommissionAmountUsd: money,
-  saleAmountUsd: money.nullable(),
-  shopperId: z.string().nullish(),
   originalActionId: z.string().nullish(),
   correctionReason: z.string().nullish(),
+  actionStatus: z.string().nullish(),
+  actionType: z.string().nullish(),
+  actionTrackerName: z.string().nullish(),
+  aid: z.string().nullish(),
+  advertiserId: z.string().nullish(),
+  advertiserName: z.string().nullish(),
+  websiteId: z.string().nullish(),
+  websiteName: z.string().nullish(),
+  publisherId: z.string().nullish(),
+  clickDate: z.string().nullish(),
+  clickReferringURL: z.string().nullish(),
+  eventDate: z.string().nullish(),
+  postingDate: z.string().nullish(),
+  lockingDate: z.string().nullish(),
+  lockingMethod: z.string().nullish(),
+  pubCommissionAmountUsd: money,
+  saleAmountUsd: money.nullable(),
+  orderDiscountUsd: money.nullish(),
+  pubCommissionAmountPubCurrency: money.nullish(),
+  saleAmountPubCurrency: money.nullish(),
+  orderDiscountPubCurrency: money.nullish(),
+  shopperId: z.string().nullish(),
   coupon: z.string().nullish(),
   country: z.string().nullish(),
   isCrossDevice: z.boolean().nullish(),
   validationStatus: z.string().nullish(),
+  verticalAttributes: z.record(z.string(), z.unknown()).nullish(),
 });
 
 const commissionBatch = z.object({
@@ -175,17 +209,24 @@ function windowBounds(since?: string, before?: string) {
   };
 }
 
-function sumUsd(records: readonly (string | null)[]): string {
-  let total = 0n;
-  for (const value of records) {
-    if (value === null) continue;
-    const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
-    const magnitude = BigInt(whole!) * MICROS + BigInt(fraction.padEnd(6, "0").slice(0, 6));
-    total += value.startsWith("-") ? -magnitude : magnitude;
-  }
+/** Exact fixed-point micro-dollar conversion; shared by commission totals and earnings rollups. */
+export function moneyToMicros(value: string | null | undefined): bigint {
+  if (!value) return 0n;
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const magnitude = BigInt(whole!) * MICROS + BigInt(fraction.padEnd(6, "0").slice(0, 6));
+  return value.startsWith("-") ? -magnitude : magnitude;
+}
+
+export function microsToMoney(total: bigint): string {
   const magnitude = total < 0n ? -total : total;
   const fraction = String(magnitude % MICROS).padStart(6, "0").replace(/0+$/, "").padEnd(2, "0");
   return (total < 0n ? "-" : "") + String(magnitude / MICROS) + "." + fraction;
+}
+
+function sumUsd(records: readonly (string | null | undefined)[]): string {
+  let total = 0n;
+  for (const value of records) total += moneyToMicros(value);
+  return microsToMoney(total);
 }
 
 const endpoints = {
@@ -193,6 +234,8 @@ const endpoints = {
   // CJ publishes no call limit for terms or properties; these local budgets cap agent fan-out.
   terms: { url: "https://programs.api.cj.com/query", window: 60_000, calls: 30, times: [] as number[] },
   properties: { url: "https://accounts.api.cj.com/graphql", window: 60_000, calls: 120, times: [] as number[] },
+  // CJ publishes no call limit for the Item List endpoint; this local budget caps agent fan-out.
+  itemLists: { url: "https://graph.cj.com/publishers", window: 60_000, calls: 60, times: [] as number[] },
   products: { url: "https://ads.api.cj.com/query", window: 300_000, calls: 500, times: [] as number[] },
   links: { url: "https://link-search.api.cj.com/v2/link-search", window: 60_000, calls: 25, times: [] as number[] },
   advertisers: { url: "https://advertiser-lookup.api.cj.com/v2/advertiser-lookup", window: 60_000, calls: 25, times: [] as number[] },
@@ -252,10 +295,16 @@ async function request(
 
 export interface OutputOptions {
   maxBytes?: number;
+  /** CLI --enable-writes override for the opt-in CJ write gate (src/config.ts). */
+  allowWrites?: boolean;
 }
 
+export type RowKey =
+  | "records" | "links" | "products" | "resultList" | "advertisers"
+  | "properties" | "propertyIds" | "terms" | "groups" | "items";
+
 export function formatRows<T>(
-  metadata: Record<string, unknown>, key: "records" | "links" | "products" | "resultList" | "advertisers" | "properties" | "propertyIds" | "terms",
+  metadata: Record<string, unknown>, key: RowKey,
   rows: T[], offset: number, limit: number, maxBytes: number = MAX_RESULT_BYTES,
 ): Record<string, unknown> {
   const output = {
@@ -292,11 +341,15 @@ export function formatRows<T>(
 }
 
 
-export async function queryCj(endpoint: "commissions" | "products" | "properties" | "terms", query: string): Promise<unknown> {
+export async function queryCj(
+  endpoint: "commissions" | "products" | "properties" | "terms" | "itemLists",
+  query: string,
+  variables?: Record<string, unknown>,
+): Promise<unknown> {
   const raw = await request(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify(variables ? { query, variables } : { query }),
   });
   let payload: unknown;
   try {
@@ -320,10 +373,29 @@ export async function queryCj(endpoint: "commissions" | "products" | "properties
   return payload;
 }
 
-export async function getCommissions(input: z.infer<typeof commissionsInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
+// Curated verticalAttributes subsets; requesting every PublisherVerticalAttributes field bloats each
+// record with nulls. Field names verified against CJ's Commission Detail schema reference.
+const verticalAttributeSelections = {
+  none: "",
+  travel: "verticalAttributes { travelType tripType bookingDate bookingStatus bookingValuePreTax " +
+    "bookingValuePostTax startDateTime endDateTime duration orCity orCountry destCity destState " +
+    "destCountry guests rooms roomType class rating cruiseType iata custStatus custType promotion couponDiscount }",
+  finance: "verticalAttributes { serviceType cardCategory applicationStatus creditQuality creditLine " +
+    "apr introductoryApr introductoryAprTime annualFee transferFee fundedAmount fundedCurrency " +
+    "minDeposit prequalify custStatus lifestage upsell promotion }",
+  retail: "verticalAttributes { brand brandId category itemId itemName itemType custStatus custSegment " +
+    "paymentMethod delivery platformId preorder promotion promotionType couponDiscount couponType upsell }",
+} as const;
+
+/** One CJ publisherCommissions batch, shared by getCommissions and the earnings rollup engine. */
+export async function fetchCommissionBatch(input: z.infer<typeof commissionsInput>) {
   let posting = windowBounds(input.sincePostingDate, input.beforePostingDate);
   const event = windowBounds(input.sinceEventDate, input.beforeEventDate);
-  if (!posting && !event && !input.sinceCommissionId) {
+  const locking = windowBounds(input.sinceLockingDate, input.beforeLockingDate);
+  // Only fall back to CJ's trailing-24h posting window when no date axis, cursor, or explicit
+  // commissionIds were supplied; otherwise an older locking window or a single-commission lookup
+  // would silently return zero records.
+  if (!posting && !event && !locking && !input.sinceCommissionId && !input.commissionIds) {
     const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
     posting = windowBounds(undefined, now);
   }
@@ -334,24 +406,38 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>, op
     beforePostingDate: posting?.before,
     sinceEventDate: event?.since,
     beforeEventDate: event?.before,
+    sinceLockingDate: locking?.since,
+    beforeLockingDate: locking?.before,
     advertiserIds: input.advertiserIds,
     websiteIds: input.websiteIds,
+    adIds: input.adIds,
+    commissionIds: input.commissionIds,
     actionStatuses: input.actionStatuses,
     actionTypes: input.actionTypes,
     sinceCommissionId: input.sinceCommissionId,
   };
   const argsLiteral = Object.entries(args).filter(([, value]) => value !== undefined)
     .map(([key, value]) => key + ": " + JSON.stringify(value)).join(", ");
-  // validationStatuses is a GraphQL enum ([ValidationStatus!]), so it needs unquoted
-  // literals; values are Zod enum-validated, making the join injection-safe.
-  const validationLiteral = input.validationStatuses
-    ? ", validationStatuses: [" + input.validationStatuses.join(", ") + "]" : "";
-  const items = input.includeItems ? "items { sku quantity perItemSaleAmountUsd totalCommissionUsd }" : "";
-  const query = "{ publisherCommissions(" + argsLiteral + validationLiteral + ") { count payloadComplete maxCommissionId records { " +
+  // validationStatuses and lockingMethods are GraphQL enums, so they need unquoted literals;
+  // values are Zod enum-validated, making the join injection-safe.
+  const enumLiterals = [
+    input.validationStatuses ? "validationStatuses: [" + input.validationStatuses.join(", ") + "]" : "",
+    input.lockingMethods ? "lockingMethods: [" + input.lockingMethods.join(", ") + "]" : "",
+  ].filter(Boolean);
+  const allArgs = [argsLiteral, ...enumLiterals].filter(Boolean).join(", ");
+  const situations = input.includeSituations ? "situationDetails { id name } " : "";
+  const deviceFunnel = input.includeDeviceFunnel
+    ? "initiatingBrowser initiatingDeviceName initiatingDeviceType concludingBrowser concludingDeviceName concludingDeviceType " : "";
+  const items = input.includeItems
+    ? "items { commissionItemId sku quantity itemListId perItemSaleAmountUsd totalCommissionUsd discountUsd " +
+      "perItemSaleAmountPubCurrency totalCommissionPubCurrency " + situations + "} " : "";
+  const vertical = verticalAttributeSelections[input.verticalPreset];
+  const query = "{ publisherCommissions(" + allArgs + ") { count payloadComplete maxCommissionId records { " +
     "commissionId orderId original originalActionId correctionReason actionStatus actionType actionTrackerId actionTrackerName aid advertiserId " +
-    "advertiserName websiteId websiteName eventDate postingDate lockingDate pubCommissionAmountUsd saleAmountUsd " +
-    "shopperId coupon country isCrossDevice validationStatus " +
-    items + " } } }";
+    "advertiserName websiteId websiteName publisherId clickDate eventDate postingDate lockingDate lockingMethod clickReferringURL " +
+    "pubCommissionAmountUsd saleAmountUsd orderDiscountUsd pubCommissionAmountPubCurrency saleAmountPubCurrency orderDiscountPubCurrency " +
+    "shopperId coupon siteToStoreOffer source country isCrossDevice validationStatus reviewedStatus " +
+    situations + deviceFunnel + items + vertical + " } } }";
   const parsed = commissionBatch.safeParse(await queryCj("commissions", query));
   if (!parsed.success || parsed.data.data.publisherCommissions.count !== parsed.data.data.publisherCommissions.records.length) {
     fail("CJ returned invalid commission data, including unsupported decimal precision or inconsistent records.");
@@ -361,10 +447,22 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>, op
       (input.sinceCommissionId && BigInt(batch.maxCommissionId) <= BigInt(input.sinceCommissionId)))) {
     fail("CJ returned an incomplete batch without an advancing commission cursor.");
   }
+  // CJ returns a verticalAttributes object of nulls for non-vertical records; strip them so previews stay compact.
+  const records = batch.records.map(record => {
+    if (!record.verticalAttributes) return record;
+    const compact = Object.fromEntries(Object.entries(record.verticalAttributes).filter(([, value]) => value !== null && value !== ""));
+    return { ...record, verticalAttributes: Object.keys(compact).length ? compact : null };
+  });
+  return { batch: { ...batch, records }, dateBounds: { posting, event, locking } };
+}
+
+export async function getCommissions(input: z.infer<typeof commissionsInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
+  const { batch, dateBounds } = await fetchCommissionBatch(input);
   return formatRows({
     dateBounds: {
-      sincePostingDate: posting?.since ?? null, beforePostingDate: posting?.before ?? null,
-      sinceEventDate: event?.since ?? null, beforeEventDate: event?.before ?? null,
+      sincePostingDate: dateBounds.posting?.since ?? null, beforePostingDate: dateBounds.posting?.before ?? null,
+      sinceEventDate: dateBounds.event?.since ?? null, beforeEventDate: dateBounds.event?.before ?? null,
+      sinceLockingDate: dateBounds.locking?.since ?? null, beforeLockingDate: dateBounds.locking?.before ?? null,
     },
     count: batch.count,
     batchRecordCount: batch.records.length,
@@ -376,7 +474,19 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>, op
       adjustmentsCommissionUsd: sumUsd(batch.records.filter(record => !record.original).map(record => record.pubCommissionAmountUsd)),
       netPubCommissionUsd: sumUsd(batch.records.map(record => record.pubCommissionAmountUsd)),
       netSaleAmountUsd: sumUsd(batch.records.map(record => record.saleAmountUsd)),
+      netOrderDiscountUsd: sumUsd(batch.records.map(record => record.orderDiscountUsd)),
     },
+    // Publisher-currency amounts are only summable within one publisher (one settlement
+    // currency); a mixed-publisher batch reports nulls instead of a meaningless sum.
+    batchTotalsPubCurrency: (() => {
+      const publishers = new Set(batch.records.map(record => record.publisherId).filter(Boolean));
+      const mixed = publishers.size > 1;
+      return {
+        netPubCommissionPubCurrency: mixed ? null : sumUsd(batch.records.map(record => record.pubCommissionAmountPubCurrency)),
+        netSaleAmountPubCurrency: mixed ? null : sumUsd(batch.records.map(record => record.saleAmountPubCurrency)),
+        netOrderDiscountPubCurrency: mixed ? null : sumUsd(batch.records.map(record => record.orderDiscountPubCurrency)),
+      };
+    })(),
   }, "records", batch.records, input.recordOffset, input.recordLimit, options?.maxBytes);
 }
 

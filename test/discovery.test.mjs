@@ -322,3 +322,38 @@ test("rejects a property whose status differs from the requested status", async 
   t.mock.method(globalThis, "fetch", async () => propertyPage([{ id: "1", status: "ARCHIVED" }], 1));
   await assert.rejects(properties({ status: "ACTIVE" }), /inconsistent promotional properties/);
 });
+
+test("surfaces website URLs, tags, models and string-typed email details on properties", async t => {
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const query = JSON.parse(options.body).query;
+    assert.match(query, /\.\.\. on PromotionalPropertyWebsiteDetails \{ websiteUrl \}/);
+    assert.match(query, /\.\.\. on PromotionalPropertyEmailDetails \{ emailAddress emailMailingListSize emailOpenRate \}/);
+    assert.match(query, /\.\.\. on PromotionalPropertyMobileAppDetails/);
+    assert.match(query, /\.\.\. on PromotionalPropertyBrowserExtensionDetails/);
+    assert.doesNotMatch(query, /browserExtensionTrackingConsentType/);
+    assert.match(query, /tags \{ name \} promotionalModels \{ type description isPrimary \}/);
+    return propertyPage([
+      { id: "10", status: "ACTIVE", description: "Travel site", tags: [{ name: "travel" }],
+        promotionalModels: [{ type: "CONTENT_BLOG_MEDIA", description: null, isPrimary: true }],
+        propertyTypeDetails: { type: "WEBSITE", websiteUrl: "https://example.test" } },
+      { id: "11", status: "ACTIVE",
+        propertyTypeDetails: { type: "EMAIL", emailAddress: "news@example.test", emailMailingListSize: "2500", emailOpenRate: "18.5" } },
+    ], 2);
+  });
+  const page = await properties({ status: "ACTIVE", limit: 2 });
+  assert.equal(page.properties[0].websiteUrl, "https://example.test");
+  assert.deepEqual(page.properties[0].tags, ["travel"]);
+  assert.equal(page.properties[0].promotionalModels[0].type, "CONTENT_BLOG_MEDIA");
+  assert.equal(page.properties[1].propertyTypeDetails.emailMailingListSize, "2500");
+  assert.equal(typeof page.properties[1].propertyTypeDetails.emailOpenRate, "string");
+});
+
+test("passes itemListIds to product searches so contract item lists can be browsed", async t => {
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const query = JSON.parse(options.body).query;
+    assert.match(query, /itemListIds: \["61273"\]/);
+    return graph("shoppingProducts", [{ id: "sku-9" }]);
+  });
+  const page = await product({ itemListIds: ["61273"], includeLinkCode: false });
+  assert.equal(page.products[0].id, "sku-9");
+});

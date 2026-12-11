@@ -30,6 +30,8 @@ Use this workflow to retrieve ready-to-publish, attributed CJ tracking URLs (`cl
   - Run `cj_search_products` with `partnerStatus: "JOINED"` and `includeLinkCode: true`. Choose the surface with `vertical`: `"shopping"` (default; supports `gtin` and `extraFields` such as `condition`, `mpn`, `color`, `size`), `"travel"`, `"finance"` (CreditCard fields such as `creditRating`; no currency/price/availability filters), or `"all"` (generic `products` query).
   - CJ allows only one PID per product request, so multi-PID `websiteIds` searches fan out to one CJ request per PID and return `propertyPages` plus `attributedWebsitePid` per row.
   - Use offset pagination within CJ's 10,000-row window, passing both `nextOffset` and the shrunken `nextLimit` near the window edge, or `paginationMode: "cursor"` with `vertical: "shopping"` or `"all"` (single PID, no `gtin`/`extraFields`) to page beyond 10,000 products via `nextPageToken`.
+  - Pass `itemListIds` (from `cj_get_program_terms` `commission.itemList.id`; inspect them with `cj_get_item_list`) to restrict any vertical to SKUs earning elevated contract rates.
+- **Deterministic Deep Links (`cj_build_deep_link`):** For a joined advertiser with `allowDeepLinking: true`, builds a tracked `?url=<destination>` link on a verified base `clickUrl`, checking that the destination registrable domain matches the advertiser's destination domain and stamping optional `sid`. Prefer server-generated product `linkCode.clickUrl` when the destination is a catalog product.
 
 ## 3. Mandatory Verification Before Output
 

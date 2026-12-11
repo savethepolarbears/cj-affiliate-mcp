@@ -1,7 +1,14 @@
 {
   "name": "cj-affiliate",
-  "version": "1.3.0",
-  "description": "Read-only CJ Affiliate publisher MCP server and workflow skills for advertiser research, tracked link and product discovery, contract rate comparison, and commission auditing.",
-  "keywords": ["affiliate", "cj", "commissions", "mcp", "products", "tracking-links"],
+  "version": "1.4.0",
+  "description": "CJ Affiliate publisher MCP server, CLI, and workflow skills for advertiser research, tracked link and product discovery, contract rate comparison, commission auditing, and earnings analytics. Read-only by default; promotional property writes require explicit opt-in.",
+  "keywords": [
+    "affiliate",
+    "cj",
+    "commissions",
+    "mcp",
+    "products",
+    "tracking-links"
+  ],
   "skills": "./skills"
 }
