@@ -6,6 +6,12 @@
 [![Node.js >=26](https://img.shields.io/badge/node-%3E%3D26-brightgreen)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+<a href="https://glama.ai/mcp/servers/savethepolarbears/cj-affiliate-mcp">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/savethepolarbears/cj-affiliate-mcp/badge" alt="CJ Affiliate MCP server on Glama" />
+</a>
+
+Browse the server's tools and quality score on the [Glama MCP server listing](https://glama.ai/mcp/servers/savethepolarbears/cj-affiliate-mcp), or inspect it online with [MCP Inspector](https://glama.ai/mcp/inspector).
+
 TypeScript CLI, local stdio MCP server (`io.github.savethepolarbears/cj-affiliate-mcp`), and multi-client agent skills for **CJ Affiliate (Commission Junction)** publisher APIs. Works with **Claude Code**, **Claude Desktop**, **OpenAI Codex**, **Antigravity**, **Cursor**, and **OpenCode** to search product feeds, find tracking links and coupons, build domain-verified deep links, compare advertiser commission terms, analyze publisher earnings across up to 366 days, and manage promotional properties. Ten read operations are always available; the two promotional-property write mutations are hidden and disabled unless you explicitly opt in with `CJ_ENABLE_WRITES=true` (or CLI `--enable-writes`).
 
 [Quick start](#quick-start) · [API coverage](#cj-affiliate-api-coverage) · [Publisher workflows](#publisher-workflows) · [MCP setup and tools](#connect-an-mcp-client) · [Agent plugins and skills](#agent-plugins-and-skills) · [FAQ](#faq) · [Troubleshooting](#output-and-troubleshooting)
