@@ -34,7 +34,7 @@ test("CJ CLI help and version work without credentials", () => {
 test("CJ CLI surfaces the exact unknown flag name", () => {
   const result = cli(["links", "--advertiser-id", "joined"]);
   assert.equal(result.status, 2);
-  assert.match(result.stderr, /Unknown option '--advertiser-id'/);
+  assert.match(result.stderr, /Unknown option '--advertiser-id'\. Run cj links --help\./);
 });
 
 test("CJ CLI resolves a relative CJ_ENV_FILE against the caller's working directory", async t => {

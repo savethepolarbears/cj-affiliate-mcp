@@ -94,9 +94,13 @@ export function fail(message: string, kind: ErrorKind = "upstream"): never {
 /** CJ error text can echo request values, so strip the bearer token, control characters, and length before surfacing it. */
 export function sanitizeDetail(raw: unknown, maxLength = 240): string {
   const token = process.env.CJ_PERSONAL_ACCESS_TOKEN?.trim();
-  let text = String(raw ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  if (token && token.length > 4) text = text.replaceAll(token, "[REDACTED]");
-  return text.length > maxLength ? text.slice(0, maxLength) + "..." : text;
+  let text = String(raw ?? "").replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+  if (token && token.length > 4) {
+    text = text.replaceAll(token, "[REDACTED]");
+    const encoded = encodeURIComponent(token);
+    if (encoded !== token) text = text.replaceAll(encoded, "[REDACTED]");
+  }
+  return text.length > maxLength ? text.slice(0, Math.max(0, maxLength - 3)) + "..." : text;
 }
 
 export function publicError(error: unknown): string {
@@ -105,7 +109,7 @@ export function publicError(error: unknown): string {
 
 export function requiredId(value: string | undefined, envName: string): string {
   const parsed = cjId.safeParse(value);
-  if (!parsed.success) fail("Pass a numeric account/property ID or set " + envName + ".");
+  if (!parsed.success) fail("Pass a numeric account/property ID or set " + envName + ".", "validation");
   return parsed.data;
 }
 
@@ -114,11 +118,11 @@ function windowBounds(since?: string, before?: string) {
   const start = since ? Date.parse(since) : Date.parse(before!) - DAY;
   const end = before ? Date.parse(before) : start + DAY;
   if (end <= start || end - start > 31 * DAY) {
-    fail("Each date range must be positive and at most 31 days.");
+    fail("Each date range must be positive and at most 31 days.", "validation");
   }
   return {
-    since: new Date(start).toISOString().replace(".000Z", "Z"),
-    before: new Date(end).toISOString().replace(".000Z", "Z"),
+    since: new Date(start).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    before: new Date(end).toISOString().replace(/\.\d{3}Z$/, "Z"),
   };
 }
 
@@ -149,7 +153,7 @@ function reserveCall(endpoint: (typeof endpoints)[keyof typeof endpoints]) {
   const now = Date.now();
   const { times, window, calls } = endpoint;
   while (times[0] !== undefined && times[0] <= now - window) times.shift();
-  if (times.length >= calls) fail("Local CJ request budget exhausted. Retry after the rate-limit window.");
+  if (times.length >= calls) fail("Local CJ request budget exhausted. Retry after the rate-limit window.", "rate_limit");
   times.push(now);
 }
 
@@ -157,7 +161,7 @@ async function request(
   endpoint: keyof typeof endpoints, options?: RequestInit, params?: Record<string, string | number | boolean | undefined>,
 ): Promise<string> {
   const token = process.env.CJ_PERSONAL_ACCESS_TOKEN?.trim();
-  if (!token) fail("Set CJ_PERSONAL_ACCESS_TOKEN in the local .env or client environment.");
+  if (!token) fail("Set CJ_PERSONAL_ACCESS_TOKEN in the local .env or client environment.", "auth");
   const config = endpoints[endpoint];
   reserveCall(config);
   const url = new URL(config.url);
@@ -210,7 +214,8 @@ export function formatRows<T>(
   };
   const shown = output[key] as T[];
   let index = offset;
-  const bounded = Number.isFinite(maxBytes);
+  if (maxBytes !== Infinity && !(maxBytes > 0)) fail("maxBytes must be positive or Infinity.", "validation");
+  const bounded = maxBytes !== Infinity;
   // Measure the envelope once, then each row once; 16 bytes of headroom covers the
   // digits nextRowOffset/oversizedRowsOmitted gain as previews grow.
   let usedBytes = bounded ? Buffer.byteLength(JSON.stringify(output)) + 16 : 0;
@@ -246,11 +251,17 @@ export async function queryCj(endpoint: "commissions" | "products" | "properties
   } catch {
     return fail("CJ GraphQL returned invalid JSON.");
   }
-  const errorCheck = z.object({
-    errors: z.array(z.object({ message: z.string().optional() }).loose()).min(1),
-  }).safeParse(payload);
+  // Keep the presence gate permissive: any errors entry fails the call even when its
+  // shape is non-standard (message: null, a bare string, ...). Extract text defensively.
+  const errorCheck = z.object({ errors: z.array(z.unknown()).min(1) }).safeParse(payload);
   if (errorCheck.success) {
-    const detail = sanitizeDetail(errorCheck.data.errors.map(error => error.message).filter(Boolean).join("; "));
+    const messages = errorCheck.data.errors.map(error => {
+      if (typeof error === "string") return error;
+      if (error && typeof error === "object" && "message" in error &&
+          typeof error.message === "string") return error.message;
+      return "";
+    }).filter(Boolean).join("; ");
+    const detail = sanitizeDetail(messages);
     fail("CJ GraphQL error" + (detail ? ": " + detail : ". Verify the request and publisher access."));
   }
   return payload;
@@ -274,13 +285,16 @@ export async function getCommissions(input: z.infer<typeof commissionsInput>): P
     websiteIds: input.websiteIds,
     actionStatuses: input.actionStatuses,
     actionTypes: input.actionTypes,
-    validationStatuses: input.validationStatuses,
     sinceCommissionId: input.sinceCommissionId,
   };
   const argsLiteral = Object.entries(args).filter(([, value]) => value !== undefined)
     .map(([key, value]) => key + ": " + JSON.stringify(value)).join(", ");
+  // validationStatuses is a GraphQL enum ([ValidationStatus!]), so it needs unquoted
+  // literals; values are Zod enum-validated, making the join injection-safe.
+  const validationLiteral = input.validationStatuses
+    ? ", validationStatuses: [" + input.validationStatuses.join(", ") + "]" : "";
   const items = input.includeItems ? "items { sku quantity perItemSaleAmountUsd totalCommissionUsd }" : "";
-  const query = "{ publisherCommissions(" + argsLiteral + ") { count payloadComplete maxCommissionId records { " +
+  const query = "{ publisherCommissions(" + argsLiteral + validationLiteral + ") { count payloadComplete maxCommissionId records { " +
     "commissionId orderId original originalActionId correctionReason actionStatus actionType actionTrackerId actionTrackerName aid advertiserId " +
     "advertiserName websiteId websiteName eventDate postingDate lockingDate pubCommissionAmountUsd saleAmountUsd " +
     "shopperId coupon country isCrossDevice validationStatus " +
@@ -344,7 +358,7 @@ async function readXml(
   if (!parsed.success) fail("CJ returned an unexpected XML response.");
   const root = parsed.data["cj-api"];
   if (root["error-message"] !== undefined) {
-    const detail = sanitizeDetail(root["error-message"]);
+    const detail = sanitizeDetail(xmlErrorText(root["error-message"]));
     fail("CJ API error" + (detail ? ": " + detail : ". Verify account access and filters."));
   }
   return root;
@@ -375,6 +389,22 @@ export async function readXmlPage(
   }
   const nextPageNumber = recordsReturned > 0 && pageNumber * recordsPerPage < totalMatched ? pageNumber + 1 : null;
   return { rows: rows.data, metadata: { totalMatched, recordsReturned, pageNumber, nextPageNumber } };
+}
+
+/** With ignoreAttributes:false an attributed <error-message> parses to { "#text": ..., code: ... }. */
+function xmlErrorText(value: unknown): string {
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const text = xmlErrorText(entry);
+      if (text) return text;
+    }
+    return "";
+  }
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && "#text" in value && typeof value["#text"] === "string") {
+    return value["#text"];
+  }
+  return "";
 }
 
 function stringValue(value: unknown): string | null {

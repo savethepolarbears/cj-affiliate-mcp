@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commissionsInput, formatRows, getCommissions, linksInput, searchLinks } from "../dist/cj.js";
+import { commissionsInput, formatRows, getCommissions, linksInput, requiredId, sanitizeDetail, searchLinks } from "../dist/cj.js";
 
 process.env.CJ_PERSONAL_ACCESS_TOKEN = "synthetic-fixture";
 process.env.CJ_PUBLISHER_CID = "101";
@@ -142,6 +142,51 @@ test("surfaces sanitized CJ GraphQL details, XML errors and Retry-After without 
   await assert.rejects(links(), error => /Authentication failed/.test(error.message) && error.kind === "auth");
 });
 
+test("serializes validationStatuses as enum literals and actionTypes as strings", async t => {
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const { query } = JSON.parse(options.body);
+    assert.match(query, /validationStatuses: \[PENDING, ACCEPTED\]/);
+    assert.doesNotMatch(query, /"PENDING"/);
+    assert.match(query, /actionTypes: \["item_sale","sim_sale"\]/);
+    return batch([]);
+  });
+  await commission({ validationStatuses: ["PENDING", "ACCEPTED"], actionTypes: ["item_sale", "sim_sale"] });
+});
+
+test("fails on non-standard GraphQL errors entries and attributed XML error-messages", async t => {
+  const responses = [
+    Response.json({ data: { publisherCommissions: { count: 0, payloadComplete: true, maxCommissionId: null, records: [] } },
+      errors: [{ message: null }, "bare string failure", { message: "real reason" }] }),
+    new Response('<cj-api><error-message code="400">Invalid website-id</error-message></cj-api>'),
+    new Response("<cj-api><error-message>first</error-message><error-message>second</error-message></cj-api>"),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  await assert.rejects(commission(), error => /GraphQL error/.test(error.message) && /real reason/.test(error.message));
+  await assert.rejects(links(), error => error.message === "CJ API error: Invalid website-id");
+  await assert.rejects(links(), error => error.message === "CJ API error: first");
+});
+
+test("classifies local validation and missing-token errors by kind", async t => {
+  assert.throws(() => requiredId(undefined, "CJ_PUBLISHER_CID"),
+    error => error.kind === "validation" && /CJ_PUBLISHER_CID/.test(error.message));
+  await assert.rejects(commission({ sincePostingDate: "2026-10-01T00:00:00Z", beforePostingDate: "2026-10-01T00:00:00Z" }),
+    error => error.kind === "validation");
+  const token = process.env.CJ_PERSONAL_ACCESS_TOKEN;
+  delete process.env.CJ_PERSONAL_ACCESS_TOKEN;
+  try {
+    await assert.rejects(commission(), error => error.kind === "auth");
+  } finally {
+    process.env.CJ_PERSONAL_ACCESS_TOKEN = token;
+  }
+});
+
+test("sanitizeDetail strips C1 controls and enforces a strict length cap", () => {
+  const cleaned = sanitizeDetail("bad\u009btoken\u0085name");
+  assert.equal(cleaned, "bad token name");
+  const capped = sanitizeDetail("x".repeat(400));
+  assert.ok(capped.length <= 240 && capped.endsWith("..."));
+});
+
 test("formatRows counts oversized rows and keeps the byte budget exact", () => {
   const rows = [{ id: "big", blob: "x".repeat(8_000) }, { id: "small1" }, { id: "small2" }];
   const output = formatRows({}, "records", rows, 0, 3);
@@ -149,6 +194,8 @@ test("formatRows counts oversized rows and keeps the byte budget exact", () => {
   assert.deepEqual(output.records.map(row => row.id), ["small1", "small2"]);
   assert.ok(Buffer.byteLength(JSON.stringify(output)) <= 7_500);
   assert.equal(output.nextRowOffset, null);
+  assert.throws(() => formatRows({}, "records", rows, 0, 1, Number.NaN), /maxBytes/);
+  assert.throws(() => formatRows({}, "records", rows, 0, 1, -5), /maxBytes/);
 });
 
 test("fans out multi-PID link searches in parallel and merges attribution", async t => {

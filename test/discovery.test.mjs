@@ -159,7 +159,7 @@ test("preserves explicit lookup filters, supports empty pages and rejects disall
   await assert.rejects(lookup({}), /pagination metadata/);
 });
 
-test("reports bounded previews and does not expose GraphQL upstream error text", async t => {
+test("reports bounded previews and redacts token-bearing GraphQL errors", async t => {
   const rows = Array.from({ length: 40 }, (_, id) => ({ id, description: "x".repeat(270) }));
   const replies = [
     graph("shoppingProducts", rows, 200),
@@ -265,6 +265,17 @@ test("queries each status for an ALL inventory and caps the returned ID list", a
   const last = await properties({ all: true, recordOffset: 3000 });
   assert.deepEqual(last.propertyIds, ["9"]);
   assert.equal(last.nextRowOffset, null);
+});
+
+test("fails fast after head pages when the property inventory exceeds the cap", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const query = JSON.parse(options.body).query;
+    const status = /status: (\w+)/.exec(query)[1];
+    const rows = Array.from({ length: 100 }, (_, index) => ({ id: String(index), status }));
+    return propertyPage(rows, 6_000);
+  });
+  await assert.rejects(properties({ all: true }), /10,000 properties/);
+  assert.equal(fetch.mock.callCount(), 3);
 });
 
 test("rejects a property whose status differs from the requested status", async t => {

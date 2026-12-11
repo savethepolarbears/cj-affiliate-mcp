@@ -126,9 +126,16 @@ export async function listPromotionalProperties(input: z.infer<typeof properties
   // Pages within a status stay sequential (nextOffset depends on the previous page);
   // statuses themselves are independent and fan out in parallel.
   const statuses = status === "ALL" ? propertyStatuses : [status];
-  const perStatus = await Promise.all(statuses.map(async current => {
+  // Fetch every status's head page first (at most three calls) and enforce the
+  // inventory cap before paginating anything.
+  const heads = await Promise.all(statuses.map(current => fetchPropertyPage(publisherId, current, search, limit, 0)));
+  const totalCount = heads.reduce((sum, head) => sum + head.totalCount, 0);
+  if (totalCount > maxInventorySize) {
+    fail("CJ matched more than 10,000 properties. Fetch pages with a single status or narrow the search.");
+  }
+  const perStatus = await Promise.all(statuses.map(async (current, statusIndex) => {
     const statusIds = new Set<string>();
-    const head = await fetchPropertyPage(publisherId, current, search, limit, 0);
+    const head = heads[statusIndex]!;
     let page = head;
     for (;;) {
       if (page.totalCount !== head.totalCount) fail("CJ property counts changed during the inventory. Retry the request.");
@@ -141,10 +148,6 @@ export async function listPromotionalProperties(input: z.infer<typeof properties
     }
     return { ids: statusIds, totalCount: head.totalCount };
   }));
-  const totalCount = perStatus.reduce((sum, { totalCount: count }) => sum + count, 0);
-  if (totalCount > maxInventorySize) {
-    fail("CJ matched more than 10,000 properties. Fetch pages with a single status or narrow the search.");
-  }
   const ids = new Set(perStatus.flatMap(({ ids: statusIds }) => [...statusIds]));
   if (ids.size !== totalCount) fail("CJ returned an incomplete property inventory. Retry the request.");
   const propertyIds = [...ids];
