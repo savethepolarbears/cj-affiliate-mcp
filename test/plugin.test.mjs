@@ -84,7 +84,8 @@ function parseFrontmatter(text) {
 test("skills use only portable Agent Skills frontmatter and document current CJ surfaces", () => {
   const allowed = new Set(["name", "description", "license", "compatibility", "allowed-tools", "metadata"]);
   const names = readdirSync(join(root, "skills")).sort();
-  assert.deepEqual(names, ["cj-cli-pipelines", "cj-commission-audit", "cj-offer-monetization", "cj-program-discovery"]);
+  assert.deepEqual(names, ["cj-cli-pipelines", "cj-commission-audit", "cj-offer-monetization",
+    "cj-program-discovery", "cj-property-management", "cj-revenue-intelligence"]);
   const bodies = {};
   for (const name of names) {
     const { fields, body } = parseFrontmatter(readFileSync(join(root, "skills", name, "SKILL.md"), "utf8"));
@@ -104,4 +105,8 @@ test("skills use only portable Agent Skills frontmatter and document current CJ 
   assert.match(bodies["cj-commission-audit"], /shopperId/);
   assert.match(bodies["cj-cli-pipelines"], /doctor --offline/);
   assert.match(bodies["cj-cli-pipelines"], /--max-bytes/);
+  assert.match(bodies["cj-revenue-intelligence"], /cj_analyze_earnings/);
+  assert.match(bodies["cj-revenue-intelligence"], /cj_get_item_list/);
+  assert.match(bodies["cj-property-management"], /dryRun/);
+  assert.match(bodies["cj-property-management"], /CJ_ENABLE_WRITES/);
 });

@@ -19,7 +19,8 @@ function cli(args, project = root, imports = []) {
 test("CJ CLI help and version work without credentials", () => {
   const result = cli([]);
   assert.equal(result.status, 0, result.stderr);
-  for (const command of ["commissions", "links", "feeds", "products", "advertisers", "properties", "terms"]) {
+  for (const command of ["commissions", "links", "feeds", "products", "advertisers", "properties", "terms",
+    "report", "deeplink", "item-list", "create-property", "update-property"]) {
     assert.match(result.stdout, new RegExp(command));
   }
   const help = cli(["products", "--help"]);
@@ -248,7 +249,7 @@ test("CJ CLI doctor --offline reports configuration and file mode without printi
   assert.equal(report.envFile.modeOctal, "600");
   assert.equal(report.envFile.worldReadableWarning, false);
   assert.deepEqual(report.configured, {
-    hasPersonalAccessToken: true, hasPublisherCid: true, hasDefaultWebsitePid: true,
+    hasPersonalAccessToken: true, hasPublisherCid: true, hasDefaultWebsitePid: true, writesEnabled: false,
   });
   assert.deepEqual(report.apiProbe, { skipped: true });
   assert.doesNotMatch(result.stdout, /synthetic-doctor|Bearer/);
@@ -256,4 +257,34 @@ test("CJ CLI doctor --offline reports configuration and file mode without printi
   const unknown = cli(["doctor", "--unknown-flag"], project);
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /Unknown option '--unknown-flag'\. Run cj doctor --help\./);
+});
+
+test("CJ CLI property writes are dry-run-only by default and exit 3 when the gate blocks a live write", async t => {
+  const project = await mkdtemp(join(tmpdir(), "cj-cli-writes-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await cp(join(root, "dist"), join(project, "dist"), { recursive: true });
+  await cp(join(root, "package.json"), join(project, "package.json"));
+  await symlink(join(root, "node_modules"), join(project, "node_modules"), "dir");
+  await writeFile(join(project, ".env"),
+    "CJ_PUBLISHER_CID=991\nCJ_PERSONAL_ACCESS_TOKEN=synthetic-writes\n", { mode: 0o600 });
+  const mock = join(project, "mock.mjs");
+  await writeFile(mock, `
+    globalThis.fetch = async (url, options) => {
+      if (options.headers.get("authorization") !== "Bearer synthetic-writes") return new Response(null, { status: 401 });
+      const body = JSON.parse(options.body);
+      if (!body.query.includes("createPromotionalProperty")) return new Response(null, { status: 400 });
+      if (body.variables?.input?.name !== "Test Site") return new Response(null, { status: 400 });
+      return Response.json({ data: { createPromotionalProperty: { id: "777", name: "Test Site", status: "ACTIVE" } } });
+    };
+  `);
+  const dryRun = cli(["create-property", "--name", "Test Site", "--website-url", "https://example.test", "--dry-run"], project, ["--import", mock]);
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.equal(JSON.parse(dryRun.stdout).dryRun, true);
+  const blocked = cli(["create-property", "--name", "Test Site", "--website-url", "https://example.test"], project, ["--import", mock]);
+  assert.equal(blocked.status, 3, blocked.stderr);
+  assert.match(blocked.stderr, /CJ_ENABLE_WRITES/);
+  const live = cli(["create-property", "--name", "Test Site", "--website-url", "https://example.test", "--enable-writes"], project, ["--import", mock]);
+  assert.equal(live.status, 0, live.stderr);
+  assert.equal(JSON.parse(live.stdout).created.id, "777");
+  assert.match(cli(["create-property", "--help"], project).stdout, /--enable-writes/);
 });

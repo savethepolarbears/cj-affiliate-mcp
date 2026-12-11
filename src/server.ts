@@ -3,7 +3,9 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { MAX_RESULT_BYTES, commissionsInput, getCommissions, linksInput, publicError, searchLinks } from "./cj.js";
-import { loadCjEnvironment, projectVersion } from "./config.js";
+import { loadCjEnvironment, projectVersion, writesEnabled } from "./config.js";
+import { analyzeEarnings, buildDeepLink, deepLinkInput, earningsReportInput, getItemList, itemListInput } from "./analytics.js";
+import { createPromotionalProperty, createPropertyInput, updatePromotionalProperty, updatePropertyInput } from "./properties-write.js";
 import {
   advertisersInput, feedsInput, listProductFeeds, lookupAdvertisers, productsInput, searchProducts,
   propertiesInput, listPromotionalProperties,
@@ -26,6 +28,7 @@ const commissionsOutput = z.looseObject({
   dateBounds: z.looseObject({
     sincePostingDate: z.string().nullish(), beforePostingDate: z.string().nullish(),
     sinceEventDate: z.string().nullish(), beforeEventDate: z.string().nullish(),
+    sinceLockingDate: z.string().nullish(), beforeLockingDate: z.string().nullish(),
   }).optional(),
   count: z.number().optional(), batchRecordCount: z.number().optional(),
   payloadComplete: z.boolean().optional(),
@@ -34,7 +37,9 @@ const commissionsOutput = z.looseObject({
   batchTotalsUsd: z.looseObject({
     grossOriginalCommissionUsd: z.string(), adjustmentsCommissionUsd: z.string(),
     netPubCommissionUsd: z.string(), netSaleAmountUsd: z.string(),
+    netOrderDiscountUsd: z.string().optional(),
   }).optional(),
+  batchTotalsPubCurrency: z.record(z.string(), z.string()).optional(),
 });
 const linksOutput = z.looseObject({
   ...paginationShape, links: rows,
@@ -78,6 +83,45 @@ const termsOutput = z.looseObject({
   publisherId: z.string().optional(), totalCount: z.number().optional(),
   count: z.number().optional(), offset: z.number().optional(), limit: z.number().optional(),
   nextOffset: z.number().nullish(), termRowCount: z.number().optional(),
+});
+const reportOutput = z.looseObject({
+  ...paginationShape, groups: rows,
+  window: z.looseObject({
+    dateAxis: z.string(), sinceDate: z.string(), beforeDate: z.string(),
+    chunksPlanned: z.number(), apiCallsUsed: z.number(), complete: z.boolean(),
+    truncatedByMaxBatches: z.boolean().optional(),
+  }).optional(),
+  groupBy: z.string().optional(),
+  totalGroupsMatched: z.number().optional(),
+  totalRecordsAggregated: z.number().optional(),
+  summaryTotalsUsd: z.record(z.string(), z.unknown()).optional(),
+  correctionReasonsBreakdown: z.record(z.string(), z.unknown()).optional(),
+});
+const itemListOutput = z.looseObject({
+  ...paginationShape, items: rows,
+  itemListId: z.string().optional(),
+  itemListName: z.string().nullish(),
+  count: z.number().optional(),
+  nextPageToken: z.string().nullish(),
+});
+const deepLinkOutput = z.looseObject({
+  attributedWebsitePid: z.string(),
+  advertiserId: z.string(),
+  advertiserName: z.string().nullish(),
+  baseLinkId: z.string().nullish(),
+  destinationUrl: z.string(),
+  sid: z.string().nullish(),
+  deepLinkUrl: z.string(),
+  sevenDayEpc: z.string().nullish(),
+  threeMonthEpc: z.string().nullish(),
+});
+const propertyMutationOutput = z.looseObject({
+  dryRun: z.boolean(),
+  operation: z.string(),
+  previous: z.record(z.string(), z.unknown()).optional(),
+  mutationInput: z.record(z.string(), z.unknown()).optional(),
+  created: z.record(z.string(), z.unknown()).optional(),
+  updated: z.record(z.string(), z.unknown()).optional(),
 });
 
 async function toolResult<T>(run: () => Promise<Record<string, unknown>>) {
@@ -153,6 +197,54 @@ function buildServer() {
     outputSchema: termsOutput,
     annotations,
   }, input => toolResult<z.infer<typeof termsOutput>>(() => getProgramTerms(input, maxBytes)));
+
+  server.registerTool("cj_analyze_earnings", {
+    title: "Analyze CJ earnings & performance",
+    description: "Aggregate up to 366 days of CJ commissions into ranked rollups by referringUrl (top-earning pages), " +
+      "shopperId (Sub-IDs), advertiser, website PID, ad, country, actionStatus, day, or month. Computes exact USD and " +
+      "publisher-currency totals, average order sale, effective commission %, reversal %, cross-device %, " +
+      "click-to-conversion lag, and the payout pipeline (new/extended/locked/closed)." + untrusted,
+    inputSchema: earningsReportInput,
+    outputSchema: reportOutput,
+    annotations,
+  }, input => toolResult<z.infer<typeof reportOutput>>(() => analyzeEarnings(input, maxBytes)));
+
+  server.registerTool("cj_get_item_list", {
+    title: "Get CJ contract item list SKUs",
+    description: "Fetch the SKUs inside a CJ advertiser itemListId (from cj_get_program_terms) to target elevated commission tiers." + untrusted,
+    inputSchema: itemListInput,
+    outputSchema: itemListOutput,
+    annotations,
+  }, input => toolResult<z.infer<typeof itemListOutput>>(() => getItemList(input, maxBytes)));
+
+  server.registerTool("cj_build_deep_link", {
+    title: "Build verified CJ deep link",
+    description: "Verify deep-link eligibility and merchant-domain match for a joined advertiser, then build an attributed CJ tracking deep link (?url=) with optional sid.",
+    inputSchema: deepLinkInput,
+    outputSchema: deepLinkOutput,
+    annotations,
+  }, input => toolResult<z.infer<typeof deepLinkOutput>>(() => buildDeepLink(input)));
+
+  // Write tools are exposed only when CJ_ENABLE_WRITES=true in the server environment.
+  // Annotations are client-facing hints (MCP SDK does not enforce them); the server-side
+  // write gate in properties-write.ts is the actual control.
+  if (writesEnabled()) {
+    server.registerTool("cj_create_promotional_property", {
+      title: "Create CJ promotional property (PID)",
+      description: "Create a new publisher promotional property (website, social account, email list) in CJ. Call with dryRun=true first to preview the mutation input.",
+      inputSchema: createPropertyInput,
+      outputSchema: propertyMutationOutput,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    }, input => toolResult<z.infer<typeof propertyMutationOutput>>(() => createPromotionalProperty(input)));
+
+    server.registerTool("cj_update_promotional_property", {
+      title: "Update CJ promotional property (PID)",
+      description: "Read-modify-write update of an existing CJ promotional property (name, URL, tags, promotional models, ACTIVE/ARCHIVED status). Call with dryRun=true first to preview the merged input.",
+      inputSchema: updatePropertyInput,
+      outputSchema: propertyMutationOutput,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    }, input => toolResult<z.infer<typeof propertyMutationOutput>>(() => updatePromotionalProperty(input)));
+  }
   return server;
 }
 

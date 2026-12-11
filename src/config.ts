@@ -21,6 +21,17 @@ export function resolveCjEnvPath(): { path: string; explicit: boolean } {
     : { path: resolve(projectRoot, ".env"), explicit: false };
 }
 
+/**
+ * Write mutations (Promotional Property create/update) are strictly opt-in.
+ * Default false: the MCP server hides mutation tools and the CLI refuses live writes
+ * (dry-run previews stay available). Enable with CJ_ENABLE_WRITES=true in the server
+ * process environment, or --enable-writes on the CLI.
+ */
+export function writesEnabled(cliOverride = false): boolean {
+  if (cliOverride) return true;
+  return /^(?:1|true|yes)$/i.test(process.env.CJ_ENABLE_WRITES?.trim() ?? "");
+}
+
 /** Zero-secret diagnostic snapshot for `cj doctor`: configuration presence and POSIX `.env` permissions, never credential values. */
 export function inspectCjEnvironment(): Record<string, unknown> {
   const { path, explicit } = resolveCjEnvPath();
@@ -40,6 +51,7 @@ export function inspectCjEnvironment(): Record<string, unknown> {
       hasPersonalAccessToken: Boolean(process.env.CJ_PERSONAL_ACCESS_TOKEN?.trim()),
       hasPublisherCid: Boolean(process.env.CJ_PUBLISHER_CID?.trim()),
       hasDefaultWebsitePid: Boolean(process.env.CJ_WEBSITE_PID?.trim()),
+      writesEnabled: writesEnabled(),
     },
   };
 }

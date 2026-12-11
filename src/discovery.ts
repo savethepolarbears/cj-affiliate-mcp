@@ -38,6 +38,9 @@ export const productsInput = z.object({
   keywords: z.array(z.string().trim().min(1).max(120)).min(1).max(20).optional(),
   partnerIds: identifierList,
   adIds: identifierList,
+  itemListIds: z.array(z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/, "Expected a valid CJ item list ID"))
+    .min(1).max(50).optional()
+    .describe("Restrict results to products in these advertiser item lists (from cj_get_program_terms commission.itemList.id)."),
   gtin: z.string().regex(/^\d{8,14}$/).optional(),
   advertiserCountries: z.array(countryCode).min(1).max(25).optional(),
   serviceableAreas: z.array(z.string().trim().min(1).max(80)).min(1).max(25).optional(),
@@ -99,21 +102,83 @@ export const propertiesInput = z.object({
   { path: ["all"], message: "An all-properties inventory must start at offset 0." },
 );
 
+// Email output fields are Strings in the Promotional Properties query schema
+// (emailMailingListSize/emailOpenRate are Int/Float only in the mutation input), so the
+// read validator expects strings and the write path converts them back to numbers.
+const propertyRecord = z.object({
+  id: cjId,
+  publisherId: cjId,
+  name: z.string(),
+  description: z.string().nullish(),
+  status: propertyStatus,
+  isPrimary: z.boolean(),
+  createdAt: z.string().nullish(),
+  updatedAt: z.string().nullish(),
+  tags: z.array(z.object({ name: z.string() })).default([]),
+  promotionalModels: z.array(z.object({
+    type: z.string(), description: z.string().nullish(), isPrimary: z.boolean(),
+  })).default([]),
+  propertyTypeDetails: z.looseObject({
+    type: z.string(),
+    websiteUrl: z.string().nullish(),
+    socialMediaPlatform: z.string().nullish(),
+    socialMediaHandle: z.string().nullish(),
+    emailAddress: z.string().nullish(),
+    emailMailingListSize: z.string().nullish(),
+    emailOpenRate: z.string().nullish(),
+    servicesAndToolsMarketingSiteUrl: z.string().nullish(),
+    paidSearchEngineDescription: z.string().nullish(),
+    paidDisplayAdsDescription: z.string().nullish(),
+    otherDescription: z.string().nullish(),
+    mobileAppName: z.string().nullish(),
+    mobileAppDownloadInformation: z.array(z.looseObject({
+      mobileAppPlatform: z.string(), mobileAppDownloadLink: z.string(),
+    })).nullish(),
+    browserExtensionName: z.string().nullish(),
+    browserExtensionDescription: z.string().nullish(),
+    browserExtensionDownloadInformation: z.array(z.looseObject({
+      browserExtensionBrowser: z.string(), browserExtensionDownloadLink: z.string(),
+    })).nullish(),
+  }),
+});
+
 const propertiesResult = z.object({
   data: z.object({
     promotionalProperties: z.object({
       totalCount: z.number().int().nonnegative(),
-      resultList: z.array(z.object({
-        id: cjId,
-        publisherId: cjId,
-        name: z.string(),
-        status: propertyStatus,
-        isPrimary: z.boolean(),
-        propertyTypeDetails: z.object({ type: z.string() }),
-      })).max(100),
+      resultList: z.array(propertyRecord).max(100),
     }),
   }),
 });
+
+// Inline fragments for every PromotionalPropertyTypeDetails implementation. Note:
+// browserExtensionTrackingConsentType appears in CJ's docs but is not a live query field,
+// so it is deliberately not selected.
+const propertySelection = "id publisherId name description status isPrimary createdAt updatedAt " +
+  "tags { name } promotionalModels { type description isPrimary } " +
+  "propertyTypeDetails { type " +
+  "... on PromotionalPropertyWebsiteDetails { websiteUrl } " +
+  "... on PromotionalPropertySocialMediaDetails { socialMediaPlatform socialMediaHandle } " +
+  "... on PromotionalPropertyEmailDetails { emailAddress emailMailingListSize emailOpenRate } " +
+  "... on PromotionalPropertyServicesAndToolsDetails { servicesAndToolsMarketingSiteUrl } " +
+  "... on PromotionalPropertyPaidSearchDetails { paidSearchEngineDescription } " +
+  "... on PromotionalPropertyPaidDisplayAdsDetails { paidDisplayAdsDescription } " +
+  "... on PromotionalPropertyOtherDetails { otherDescription } " +
+  "... on PromotionalPropertyMobileAppDetails { mobileAppName mobileAppDownloadInformation { mobileAppPlatform mobileAppDownloadLink } } " +
+  "... on PromotionalPropertyBrowserExtensionDetails { browserExtensionName browserExtensionDescription browserExtensionDownloadInformation { browserExtensionBrowser browserExtensionDownloadLink } } }";
+
+function mapProperty(property: z.infer<typeof propertyRecord>) {
+  const { propertyTypeDetails, tags, ...record } = property;
+  return {
+    ...record,
+    propertyType: propertyTypeDetails.type,
+    websiteUrl: propertyTypeDetails.websiteUrl ?? null,
+    socialMediaPlatform: propertyTypeDetails.socialMediaPlatform ?? null,
+    socialMediaHandle: propertyTypeDetails.socialMediaHandle ?? null,
+    tags: tags.map(tag => tag.name),
+    propertyTypeDetails,
+  };
+}
 
 async function fetchPropertyPage(
   publisherId: string, status: NonNullable<z.infer<typeof propertiesInput>["status"]>,
@@ -123,7 +188,7 @@ async function fetchPropertyPage(
   const statusArg = status === "ALL" ? "" : ", status: " + status;
   const query = "{ promotionalProperties(publisherId: " + JSON.stringify(publisherId) + statusArg +
     ", limit: " + limit + ", offset: " + offset + searchArg +
-    ") { totalCount resultList { id publisherId name status isPrimary propertyTypeDetails { type } } } }";
+    ") { totalCount resultList { " + propertySelection + " } } }";
   const parsed = propertiesResult.safeParse(await queryCj("properties", query));
   if (!parsed.success) fail("CJ returned invalid promotional properties.");
   const { totalCount, resultList } = parsed.data.data.promotionalProperties;
@@ -134,10 +199,18 @@ async function fetchPropertyPage(
     fail("CJ returned inconsistent promotional properties for the selected publisher.");
   }
   const nextOffset = count > 0 && offset + count < totalCount ? offset + count : null;
-  const properties = resultList.map(({ propertyTypeDetails, ...property }) => ({
-    ...property, propertyType: propertyTypeDetails.type,
-  }));
-  return { totalCount, count, nextOffset, properties };
+  return { totalCount, count, nextOffset, properties: resultList.map(mapProperty) };
+}
+
+/** Single-property read via promotionalProperty(id); used for safe read-modify-write updates. */
+export async function fetchPromotionalProperty(id: string) {
+  const result = z.object({ data: z.object({ promotionalProperty: propertyRecord.nullable() }) });
+  const query = "query OneProperty($id: ID!) { promotionalProperty(id: $id) { " + propertySelection + " } }";
+  const parsed = result.safeParse(await queryCj("properties", query, { id }));
+  if (!parsed.success) fail("CJ returned an invalid promotional property.");
+  const property = parsed.data.data.promotionalProperty;
+  if (!property || property.id !== id) fail("Promotional property " + id + " was not found in CJ.", "validation");
+  return mapProperty(property);
 }
 
 export async function listPromotionalProperties(input: z.infer<typeof propertiesInput>, options?: OutputOptions): Promise<Record<string, unknown>> {
@@ -295,7 +368,7 @@ export async function searchProducts(input: z.infer<typeof productsInput>, optio
     const result = await catalogueQuery(root, {
       companyId, offset: useCursor ? undefined : offset, page: input.pageToken,
       limit, lowPrice, highPrice, currency: input.currency,
-      keywords: input.keywords, partnerIds: input.partnerIds, adIds: input.adIds,
+      keywords: input.keywords, partnerIds: input.partnerIds, adIds: input.adIds, itemListIds: input.itemListIds,
       gtin: input.gtin, advertiserCountries: input.advertiserCountries, serviceableAreas: input.serviceableAreas,
     }, fields.filter(Boolean).join(" "), { partnerStatus: input.partnerStatus, availability: input.availability });
     if (useCursor && result.nextPage && result.nextPage === input.pageToken) {

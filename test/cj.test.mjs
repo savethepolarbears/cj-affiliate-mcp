@@ -36,7 +36,7 @@ test("sums large USD strings and negative corrections exactly, passes cursor and
     const { query } = JSON.parse(options.body);
     assert.match(query, /forPublishers: \["303"\]/);
     assert.match(query, /sinceCommissionId: "100"/);
-    assert.match(query, /items \{ sku quantity perItemSaleAmountUsd totalCommissionUsd \}/);
+    assert.match(query, /items \{ commissionItemId sku quantity itemListId perItemSaleAmountUsd totalCommissionUsd discountUsd/);
     return batch([record("101", "9007199254740993.000001", "81.123456"),
       record("102", "-0.000002", "-81.123456", false)], false, "102");
   });
@@ -47,6 +47,7 @@ test("sums large USD strings and negative corrections exactly, passes cursor and
     adjustmentsCommissionUsd: "-0.000002",
     netPubCommissionUsd: "9007199254740992.999999",
     netSaleAmountUsd: "0.00",
+    netOrderDiscountUsd: "0.00",
   });
   assert.equal(result.records[1].original, false);
 });
@@ -151,6 +152,48 @@ test("serializes validationStatuses as enum literals and actionTypes as strings"
     return batch([]);
   });
   await commission({ validationStatuses: ["PENDING", "ACCEPTED"], actionTypes: ["item_sale", "sim_sale"] });
+});
+
+test("locking windows and commissionIds lookups do not fall back to the trailing 24h posting window", async t => {
+  const queries = [];
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    queries.push(JSON.parse(options.body).query);
+    return batch([]);
+  });
+  await commission({ sinceLockingDate: "2026-10-05T00:00:00Z", beforeLockingDate: "2026-10-20T00:00:00Z", lockingMethods: ["OPEN_ENDED"] });
+  assert.match(queries[0], /sinceLockingDate: "2026-10-05T00:00:00Z"/);
+  assert.match(queries[0], /lockingMethods: \[OPEN_ENDED\]/);
+  assert.doesNotMatch(queries[0], /sincePostingDate/);
+  await commission({ commissionIds: ["424242"] });
+  assert.match(queries[1], /commissionIds: \["424242"\]/);
+  assert.doesNotMatch(queries[1], /sincePostingDate/);
+  await commission({ adIds: ["777"], sincePostingDate: "2026-10-01T00:00:00Z", beforePostingDate: "2026-10-02T00:00:00Z" });
+  assert.match(queries[2], /adIds: \["777"\]/);
+});
+
+test("vertical presets and opt-in attribution fields are selected and null verticals are stripped", async t => {
+  let query = "";
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    query = JSON.parse(options.body).query;
+    return batch([{
+      ...record("101", "1.50", "10.00"), clickReferringURL: "https://example.test/post",
+      pubCommissionAmountPubCurrency: "1.20", saleAmountPubCurrency: "8.00", orderDiscountUsd: "0.50",
+      verticalAttributes: { travelType: null, destCity: "Athens", class: "economy" },
+    }]);
+  });
+  const travel = await commission({ verticalPreset: "travel", includeSituations: true, includeDeviceFunnel: true });
+  assert.match(query, /verticalAttributes \{ travelType tripType bookingDate/);
+  assert.match(query, /situationDetails \{ id name \}/);
+  assert.match(query, /initiatingDeviceType concludingBrowser concludingDeviceName concludingDeviceType/);
+  assert.match(query, /clickReferringURL/);
+  assert.deepEqual(travel.records[0].verticalAttributes, { destCity: "Athens", class: "economy" });
+  assert.equal(travel.batchTotalsPubCurrency.netPubCommissionPubCurrency, "1.20");
+  assert.equal(travel.batchTotalsUsd.netOrderDiscountUsd, "0.50");
+  await commission({ verticalPreset: "finance" });
+  assert.match(query, /verticalAttributes \{ serviceType cardCategory/);
+  assert.doesNotMatch(query, /travelType/);
+  await commission({ verticalPreset: "retail" });
+  assert.match(query, /verticalAttributes \{ brand brandId category/);
 });
 
 test("fails on non-standard GraphQL errors entries and attributed XML error-messages", async t => {
