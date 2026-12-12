@@ -183,17 +183,7 @@ Use an absolute path to Node if a desktop client's PATH differs from your shell.
 
 ## Agent plugins and skills
 
-The repository ships one shared `skills/` directory (six CJ workflow skills) plus thin client manifests, so each client loads the same skills and the same local stdio MCP server (`node dist/server.js`) without duplicating skill files. Build first (`npm ci && npm run build`); plugin manifests point at `dist/server.js`, which is not committed. Credentials come from the environment or the server's project `.env` (`CJ_PERSONAL_ACCESS_TOKEN`, `CJ_PUBLISHER_CID`, optional `CJ_WEBSITE_PID`, optional `CJ_ENABLE_WRITES` for live property mutations) — never from a manifest.
-
-| Client | Manifest(s) | Load / validate from the checkout |
-| --- | --- | --- |
-| Agent Plugins 1.0.0 clients (incl. Codex) | root `plugin.json` + `mcp.json` (`${PLUGIN_ROOT}`) | Install the directory as a plugin; Codex detects the root Agent Plugins manifest |
-| Claude Code | `.claude-plugin/plugin.json` + `.mcp.json` (`${CLAUDE_PLUGIN_ROOT}`), marketplace in `.claude-plugin/marketplace.json` | `claude --plugin-dir .` · `claude plugin validate .` · `/plugin install cj-affiliate --marketplace savethepolarbears/cj-affiliate-mcp` |
-| Codex (native overlay) | `.codex-plugin/plugin.json` (`skills: ./skills`) | Prefer the Agent Plugins root manifest above; add the repo as a plugin marketplace |
-| Antigravity | `.antigravity-plugin/plugin.json` + `mcp_config.json` (`${PLUGIN_ROOT}`) | `agy plugin validate .` · `agy plugin install .` |
-| OpenCode v2 | `opencode.json` (`skills: ["./skills"]`, `mcp.servers`) | Run `opencode` in the checkout; OpenCode does not read `plugin.json`/`mcp.json` |
-
-The Antigravity manifest takes precedence over the root Agent Plugins `plugin.json` inside Antigravity, and Antigravity ignores `.mcp.json`/`mcp.json` by design (it reads `mcp_config.json`) — those warnings are expected in this multi-tool repository. For workspace (non-plugin) skill discovery, Antigravity also reads `.agents/skills.json`, which points at the same root `skills/` directory.
+Use the [local plugin guide](PLUGIN.md) for standalone builds, offline diagnostics, provider setup and regression review. Run `npm run plugin:check` then `npm run plugin:pack`. Install the printed package directory from its generated marketplace. The raw checkout can contain private files and its compiled server requires dependencies. The standalone package contains bundled dependencies and the same six skills. Portable and native client manifests all refer to that server.
 
 Bundled skills: `cj-program-discovery` (PIDs, EPC screening, contract terms), `cj-offer-monetization` (links, coupons, product feeds, deep links, `sid`/`shopperId`), `cj-commission-audit` (micro-dollar totals, restatements, cursors), `cj-revenue-intelligence` (multi-month rollups, item-list arbitrage, EPC gaps, payout forecasts), `cj-property-management` (dry-run-first PID create/update), and `cj-cli-pipelines` (`doctor`, unlimited CLI exports, `--max-bytes`).
 
@@ -207,7 +197,7 @@ Bundled skills: `cj-program-discovery` (PIDs, EPC screening, contract terms), `c
 - MCP tool results use a 7,500-byte preview budget so previews fit chat context windows. The CLI is unlimited by default — `cj products --limit 100 | jq '.products | length'` returns all 100 rows — and `--max-bytes <n>` re-applies a cap. Under a cap, check `oversizedRowsOmitted` for rows that could not fit, and use the reported next row and provider page fields to continue. Keep selectors unchanged when replaying a page. `--pretty` adds whitespace on top of any byte budget.
 - Empty results can be valid. Check the selected CID, PID, advertiser relationship, and search filters. Treat advertiser-supplied text and HTML as data.
 - CJ error details (GraphQL `errors[].message`, XML `error-message`, and HTTP 429 `Retry-After`) are surfaced after stripping control characters and scrubbing the access token, so an agent can correct a bad filter instead of guessing. HTTP error bodies are never echoed.
-- Run `cj doctor --offline` to verify `.env` resolution, file permissions, and credential presence without printing secrets or calling CJ; drop `--offline` to also probe live CJ access (a failed probe exits `1`). Run `npm run typecheck` and `npm test` to validate locally. Tests use synthetic responses. For an authenticated smoke test, run `cj properties --limit 1` and call `cj_list_promotional_properties` through your MCP client.
+- Run `cj doctor --offline` to verify `.env` resolution, file permissions, and credential presence without printing secrets or calling CJ; drop `--offline` to also probe live CJ access (validation exits `2`, authorization `3`, throttling `11` and other failures `1`). Run `npm run typecheck` and `npm test` to validate locally. Tests use synthetic responses. For an authenticated smoke test, run `cj properties --limit 1` and call `cj_list_promotional_properties` through your MCP client.
 
 ## FAQ
 
@@ -221,7 +211,7 @@ Run `cj deeplink --advertiser-id <id> --destination-url "<merchant-url>" --sid <
 Yes. All 10 read tools are read-only by default, request budgets prevent runaway fan-out against CJ rate limits, advertiser text is treated as untrusted data, and error messages strip control characters and scrub tokens. The two promotional-property write tools (`cj_create_promotional_property` and `cj_update_promotional_property`) are hidden from MCP tool listings and blocked unless you explicitly set `CJ_ENABLE_WRITES=true` (or pass `--enable-writes` on the CLI).
 
 ### Does this work with Claude Code, Claude Desktop, Codex, Cursor, Antigravity, and OpenCode?
-Yes. It speaks standard MCP (`2026-07-28` and `2025-11-25`) over stdio and includes native manifests and 6 shared workflow skills in `skills/` for Agent Plugins 1.0.0 (`plugin.json` + `mcp.json`), Claude Code (`.claude-plugin/`), Codex (`.codex-plugin/`), Antigravity (`.antigravity-plugin/`), and OpenCode (`opencode.json`).
+It speaks standard MCP (`2026-07-28` and `2025-11-25`) over stdio and includes native manifests and 6 shared workflow skills in `skills/` for Agent Plugins 1.0.0 (`plugin.json` + `mcp.json`), Claude Code (`.claude-plugin/`), Codex (`.codex-plugin/`), Antigravity (`.antigravity-plugin/`), and Gemini CLI (`gemini-extension.json`). See the [plugin guide](PLUGIN.md) for OpenCode and other clients.
 
 ## API references
 

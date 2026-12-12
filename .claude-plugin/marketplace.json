@@ -7,7 +7,7 @@
     {
       "name": "cj-affiliate",
       "source": "./",
-      "description": "CJ Affiliate publisher MCP server, CLI, and workflow skills for advertiser research, tracked link and product discovery, contract rate comparison, commission auditing, and earnings analytics. Read-only by default; promotional property writes require explicit opt-in.",
+      "description": "Find joined CJ advertisers, verify PID attribution and program terms, reconcile commissions and preview property changes.",
       "version": "1.4.0",
       "license": "MIT",
       "keywords": [

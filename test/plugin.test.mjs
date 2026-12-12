@@ -11,7 +11,7 @@ const pkg = readJson("package.json");
 test("Agent Plugins 1.0.0 manifests use the closed schemas and the package version", () => {
   const plugin = readJson("plugin.json");
   assert.deepEqual(Object.keys(plugin).sort(),
-    ["$schema", "description", "homepage", "keywords", "license", "name", "repository", "version"]);
+    ["$schema", "author", "description", "extensions", "homepage", "keywords", "license", "name", "repository", "version"]);
   assert.equal(plugin.$schema, "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
   assert.match(plugin.name, /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/);
   assert.doesNotMatch(plugin.name, /--|\.\./);

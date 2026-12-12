@@ -1,0 +1,13 @@
+{
+  "name": "cj-affiliate",
+  "version": "1.4.0",
+  "description": "Find joined CJ advertisers, verify PID attribution and program terms, reconcile commissions and preview property changes.",
+  "mcpServers": {
+    "cj-affiliate": {
+      "command": "node",
+      "args": [
+        "${extensionPath}/dist/server.js"
+      ]
+    }
+  }
+}
