@@ -4,7 +4,9 @@
     "cj-affiliate": {
       "type": "stdio",
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/dist/server.js"],
+      "args": [
+        "${PLUGIN_ROOT}/dist/server.js"
+      ],
       "cwd": "${PLUGIN_ROOT}"
     }
   }

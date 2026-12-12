@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cj-affiliate",
   "version": "1.4.0",
-  "description": "CJ Affiliate publisher MCP server, CLI, and workflow skills for advertiser research, tracked link and product discovery, contract rate comparison, commission auditing, and earnings analytics. Read-only by default; promotional property writes require explicit opt-in.",
+  "description": "Find joined CJ advertisers, verify PID attribution and program terms, reconcile commissions and preview property changes.",
   "homepage": "https://github.com/savethepolarbears/cj-affiliate-mcp#readme",
   "repository": "https://github.com/savethepolarbears/cj-affiliate-mcp",
   "license": "MIT",
@@ -13,5 +13,29 @@
     "mcp",
     "products",
     "tracking-links"
-  ]
+  ],
+  "author": {
+    "name": "savethepolarbears"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "CJ Affiliate",
+        "shortDescription": "Compare offers and commissions",
+        "longDescription": "Find joined CJ advertisers, verify PID attribution and program terms, reconcile commissions and preview property changes.",
+        "developerName": "savethepolarbears",
+        "category": "Data & Analytics",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "websiteURL": "https://github.com/savethepolarbears/cj-affiliate-mcp",
+        "defaultPrompt": [
+          "Find the active CJ tracking PID for my website",
+          "Compare commission terms for a CJ advertiser",
+          "Reconcile this month's CJ commissions by advertiser"
+        ]
+      }
+    }
+  }
 }

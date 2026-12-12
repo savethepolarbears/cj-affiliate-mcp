@@ -41,7 +41,14 @@
   },
   "files": [
     "dist",
-    "skills",
+    "skills/cj-cli-pipelines/SKILL.md",
+    "skills/cj-commission-audit/SKILL.md",
+    "skills/cj-offer-monetization/SKILL.md",
+    "skills/cj-offer-monetization/references/filters.md",
+    "skills/cj-program-discovery/SKILL.md",
+    "skills/cj-program-discovery/references/terms.md",
+    "skills/cj-property-management/SKILL.md",
+    "skills/cj-revenue-intelligence/SKILL.md",
     "server.json",
     "plugin.json",
     "mcp.json",
@@ -52,7 +59,9 @@
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
     ".codex-plugin/plugin.json",
-    ".antigravity-plugin/plugin.json"
+    ".antigravity-plugin/plugin.json",
+    "gemini-extension.json",
+    "PLUGIN.md"
   ],
   "engines": {
     "node": ">=26.0.0"
@@ -64,7 +73,9 @@
     "start": "node dist/server.js",
     "cli": "node dist/cli.js",
     "test": "npm run build && node --test test/*.test.mjs",
-    "prepublishOnly": "npm run typecheck && npm test"
+    "prepublishOnly": "npm run typecheck && npm test",
+    "plugin:pack": "node scripts/pack-plugin.mjs",
+    "plugin:check": "node scripts/check-plugin.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
@@ -73,6 +84,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "esbuild": "0.28.2",
     "tsx": "^4.23.0",
     "typescript": "^7.0.2"
   }

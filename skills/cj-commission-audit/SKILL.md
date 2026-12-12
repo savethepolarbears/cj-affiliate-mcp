@@ -1,34 +1,12 @@
 ---
 name: cj-commission-audit
-description: Reconcile CJ Affiliate publisher commissions, signed micro-dollar USD totals, transaction lifecycle statuses, shopper/Sub-ID performance, and negative restatement reversals across 31-day date windows and cursor batches. Use when reporting affiliate revenue, investigating reversed or locked commissions, or auditing earnings by property or advertiser.
-license: MIT
-compatibility: Requires Node.js >=26 and CJ_PERSONAL_ACCESS_TOKEN plus CJ_PUBLISHER_CID configured in the local .env or environment.
-metadata:
-  domain: revenue-reconciliation
-  read-only: "true"
+description: Use when reconciling CJ commissions, restatements or reversals across batches.
 ---
 
-# CJ Commission & Restatement Reconciliation
+# Reconcile CJ commissions
 
-Follow deterministic financial accounting rules when querying `cj_get_commissions`.
+Use `cj_get_commissions` with a confirmed publisher and contiguous UTC windows of at most 31 days. Choose `sincePostingDate` and `beforePostingDate` for reconciliation, or `sinceEventDate` and `beforeEventDate` for conversions. Reuse returned `dateBounds` exactly while paging.
 
-## 1. Anchor Explicit UTC Date Bounds (<= 31 Days)
+For totals set `recordLimit: 0`. Count each upstream `batchTotalsUsd` once, even across multiple `recordOffset` previews. When `payloadComplete` is false, advance `sinceCommissionId` to `nextCursorSinceCommissionId` with filters fixed. A missing or repeated cursor means incomplete coverage.
 
-- Initial calls without dates default to the trailing 24-hour UTC `postingDate` window. Reuse the returned `dateBounds` unchanged when paging rows or advancing the cursor batch.
-- Choose the timestamp axis deliberately:
-  - **Financial / Payout Reconciliation:** Filter with `sincePostingDate` and `beforePostingDate`.
-  - **Conversion / Traffic Velocity Analysis:** Filter with `sinceEventDate` and `beforeEventDate`.
-- Fractional seconds and timezone offsets are accepted and normalized to UTC `Z` form. Each window must be strictly positive and at most 31 days. For multi-month audits, partition into contiguous non-overlapping `<= 31`-day intervals (`[t0, t1)`, `[t1, t2)`) — or call `cj_analyze_earnings`, which performs that partitioning (up to 366 days), follows `sinceCommissionId` cursors, and rolls up by `referringUrl`, `shopperId`, advertiser, PID, status, day, or month. Its `dateAxis: "locking"` mode filters on locking dates for payout forecasting; check `truncatedByMaxBatches` before trusting totals.
-
-## 2. Separate Batch Totals from Row Previews
-
-- Set `recordLimit: 0` when only `batchTotalsUsd`, `count`, and `payloadComplete` are needed for a batch — this minimizes token usage while summing up to 10,000 records server-side using exact micro-dollar BigInt arithmetic.
-- When `payloadComplete === false`:
-  - Advance to the next upstream CJ batch by passing `sinceCommissionId: nextCursorSinceCommissionId` while keeping the date bounds and all entity filters **unchanged**.
-  - Sum `batchTotalsUsd` across each distinct upstream cursor batch (`sinceCommissionId`), **never** across `recordOffset` preview slices of the same batch.
-
-## 3. Account for Restatements & Lifecycle States
-
-- Distinguish `batchTotalsUsd.grossOriginalCommissionUsd` (`original === true`), `batchTotalsUsd.adjustmentsCommissionUsd` (`original === false`), and `batchTotalsUsd.netPubCommissionUsd`.
-- When investigating chargebacks, partial returns, or reversals (`original === false`), inspect `originalActionId`, `correctionReason`, `actionStatus` (`new`, `extended`, `locked`, `closed`), `lockingDate`, and `shopperId` (CJ's current field; the deprecated `sid` alias is not queried). Narrow investigations with `actionTypes` and `validationStatuses` filters.
-- Never add `recordOffset` preview slices together — `batchTotalsUsd` already covers the entire returned batch of `batchRecordCount` records.
+Separate gross original commission, adjustments and net publisher commission. Trace corrections through `originalActionId`, `correctionReason`, `actionStatus`, `lockingDate` and `shopperId`. Distinguish locked from paid. Report axis, coverage, currency, unmatched corrections and limits. For longer rollups use `cj_analyze_earnings` and check `truncatedByMaxBatches`.

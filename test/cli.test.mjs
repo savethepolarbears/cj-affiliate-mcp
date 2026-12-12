@@ -32,13 +32,31 @@ test("CJ CLI help and version work without credentials", () => {
   assert.match(version.stdout, /^\d+\.\d+\.\d+\n$/);
   assert.match(result.stdout, /create-property {2,}Create a CJ promotional property/);
   assert.match(result.stdout, /update-property {2,}Update a CJ promotional property/);
-  assert.match(result.stdout, /doctor {2,}Verify/);
+  assert.match(result.stdout, /doctor {2,}Verify.*--offline/);
+  const doctor = cli(["doctor", "--help"]);
+  assert.equal(doctor.status, 0, doctor.stderr);
+  assert.match(doctor.stdout, /--offline.*skip.*CJ/i);
 });
 
 test("CJ CLI surfaces the exact unknown flag name", () => {
   const result = cli(["links", "--advertiser-id", "joined"]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /Unknown option '--advertiser-id'\. Run cj links --help\./);
+});
+
+test("CJ CLI argument errors omit stray values and unsafe option names", () => {
+  for (const [command, ...args] of [
+    ["doctor", "--offline", "synthetic-private"],
+    ["links", "--", "synthetic-private"],
+    ["doctor", "--bad\nsynthetic-private"],
+    ["products", "--unknown=synthetic-private"],
+  ]) {
+    const result = cli([command, ...args]);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.doesNotMatch(result.stderr, /synthetic-private/);
+    assert.ok(result.stderr.endsWith("Run cj " + command + " --help.\n"));
+  }
 });
 
 test("CJ CLI resolves a relative CJ_ENV_FILE against the caller's working directory", async t => {

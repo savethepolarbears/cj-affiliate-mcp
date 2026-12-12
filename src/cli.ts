@@ -91,7 +91,7 @@ function help(name?: string, selected?: (typeof commands)[keyof typeof commands]
       "Usage: cj <command> [options]",
       "",
       ...Object.entries(commands).map(([key, value]) => "  " + key.padEnd(width) + value.description),
-      "  " + "doctor".padEnd(width) + "Verify .env permissions, credentials, and live CJ API connectivity.",
+      "  " + "doctor".padEnd(width) + "Verify local configuration and live CJ access. Use --offline for local checks only.",
       "",
       "Run cj <command> --help for filters. Use --version to display the version.",
     ].join("\n") + "\n");
@@ -124,6 +124,20 @@ function usageError(message: string): void {
   process.exitCode = 2;
 }
 
+function optionError(name: string, error: unknown): void {
+  // parseArgs echoes unexpected positional values and arbitrary option names into stderr.
+  let reason = "Invalid options.";
+  if (error instanceof Error && "code" in error) {
+    if (error.code === "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL") {
+      reason = "This command does not take positional arguments.";
+    } else if (error.code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" ||
+        /^Unknown option '--?[a-zA-Z][a-zA-Z0-9_-]*'$/.test(error.message)) {
+      reason = error.message.endsWith(".") ? error.message : error.message + ".";
+    }
+  }
+  usageError(reason + " Run cj " + name + " --help.");
+}
+
 /** Zero-secret diagnostic: `.env` resolution/permissions plus an optional live CJ probe (`--offline` skips the network). */
 async function runDoctor(args: string[]): Promise<void> {
   let values: { pretty?: boolean; offline?: boolean; help?: boolean };
@@ -138,13 +152,14 @@ async function runDoctor(args: string[]): Promise<void> {
       },
     }));
   } catch (error) {
-    const reason = error instanceof Error ? error.message : "Invalid options.";
-    return usageError((reason.endsWith(".") ? reason : reason + ".") + " Run cj doctor --help.");
+    return optionError("doctor", error);
   }
   if (values.help) {
     process.stdout.write([
       "Usage: cj doctor [--offline] [--pretty]",
       "Verify local .env configuration, file permissions, and live CJ publisher access without printing secrets.",
+      "  --offline  Skip the CJ API probe and report local configuration only.",
+      "  --pretty   Indent the JSON report.",
     ].join("\n") + "\n");
     return;
   }
@@ -198,8 +213,7 @@ async function main([name, ...args]: string[]): Promise<void> {
   try {
     ({ values } = parseArgs({ args, options }));
   } catch (error) {
-    const reason = error instanceof Error ? error.message : "Invalid options.";
-    return usageError((reason.endsWith(".") ? reason : reason + ".") + " Run cj " + name + " --help.");
+    return optionError(name, error);
   }
   if (values.help) return help(name, selected);
   let maxBytes: number | undefined;

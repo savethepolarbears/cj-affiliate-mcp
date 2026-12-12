@@ -1,41 +1,12 @@
 ---
 name: cj-cli-pipelines
-description: Execute local CJ Affiliate CLI workflows for environment diagnostics (cj doctor), untruncated-by-default JSON batch exports, and shell/jq transformations without filling the model context window. Use when exporting large link, product, property, or commission datasets to disk or diagnosing CJ authentication and rate-limit issues.
-license: MIT
-compatibility: Requires Node.js >=26, a built dist/ directory (npm run build), and jq for shell filtering.
-allowed-tools: Bash(node dist/cli.js:*) Bash(cj:*) Bash(jq:*)
-metadata:
-  domain: cli-automation
-  read-only: "true"
+description: Use when diagnosing CJ CLI access or exporting paged JSON for batch analysis.
 ---
 
-# CJ CLI Batch Pipelines & Diagnostics
+# Diagnose and export with CJ
 
-Prefer the local CLI (`node dist/cli.js` or linked `cj`) over MCP tool calls whenever downstream scripts need full JSON payloads exceeding the 7,500-byte MCP preview budget or when troubleshooting local credentials.
+Run `cj doctor --offline --pretty` first (or `node dist/cli.js doctor --offline` from the package). Check configuration presence and file permissions without printing credentials. Relative `CJ_ENV_FILE` paths follow the caller. Omitting `--offline` probes live properties.
 
-## 1. Environment & Auth Smoke Check
+CLI output normally includes the entire fetched page. For a small preview use `--max-bytes 7500`. For exports, filter full pages locally, for example `cj properties --status ACTIVE | jq '.properties[] | {id, name, isPrimary}'`. Check both process exits and pagination. A preview or single page cannot establish account totals.
 
-Run the zero-secret diagnostic command first when onboarding or debugging failures:
-
-```sh
-node dist/cli.js doctor --offline --pretty
-```
-
-`doctor` verifies `.env` resolution (`CJ_ENV_FILE` relative paths resolve against the caller's working directory; the default `.env` stays anchored to the project checkout) and POSIX file-mode hygiene without printing secret values, reports whether `CJ_PERSONAL_ACCESS_TOKEN`, `CJ_PUBLISHER_CID`, and `CJ_WEBSITE_PID` are configured, and — unless `--offline` is passed — probes CJ's Promotional Properties GraphQL surface for the active property count. A failed live probe still prints the JSON report but exits `1`.
-
-## 2. Full-Payload Exports
-
-- The CLI is **unlimited by default**: it emits every row in the fetched CJ page (up to 100 links/advertisers, 500 products, or 10,000 commissions) in a single call, ready for `jq`.
-- Re-apply the 7,500-byte preview cap only when output must fit a chat context window, with `--max-bytes <n>`:
-
-```sh
-node dist/cli.js properties --status ACTIVE | jq '.properties[] | {id, name, isPrimary}'
-node dist/cli.js commissions --record-limit 50 | jq '{totals: .batchTotalsUsd, count, payloadComplete}'
-node dist/cli.js products --keywords backpack --max-bytes 7500
-```
-
-## 3. Respect Local Rate Budgets & Exit Codes
-
-- Exit code `0`: Success (valid JSON on `stdout`).
-- Exit code `2`: CLI flag or schema validation error (`stderr` names the offending `--flag`, including Node's exact unknown-option message; fix arguments before retrying).
-- Exit code `1`: Missing credentials, upstream CJ error, or exhausted local rate-limit budget (25 req/min on `links` and `advertisers`; 30 req/min on program `terms`; 120 req/min on `properties`; 200 req/5m on `commissions`; 500 req/5m on `products`). Back off when HTTP 429 (`Retry-After` is surfaced) or local budget exhaustion is reported.
+Exit 0 means the command succeeded. For exit 2 correct arguments. For 3 check authorization or a write gate without enabling it. For 11 respect Retry-After and stop automated retries. For 1 inspect the sanitized diagnostic. Keep raw exports private.

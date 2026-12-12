@@ -1,11 +1,16 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "skills": ["./skills"],
+  "skills": [
+    "./skills"
+  ],
   "mcp": {
     "servers": {
       "cj-affiliate": {
         "type": "local",
-        "command": ["node", "./dist/server.js"],
+        "command": [
+          "node",
+          "./dist/server.js"
+        ],
         "cwd": "."
       }
     }
