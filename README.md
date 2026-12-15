@@ -6,6 +6,8 @@
 [![Node.js >=26](https://img.shields.io/badge/node-%3E%3D26-brightgreen)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-savethepolarbears-cj-affiliate-mcp-60f1eb27/badge.svg)](https://www.tensorblock.co/mcp/servers/github-savethepolarbears-cj-affiliate-mcp-60f1eb27)
+
 <a href="https://glama.ai/mcp/servers/savethepolarbears/cj-affiliate-mcp">
   <img width="380" height="200" src="https://glama.ai/mcp/servers/savethepolarbears/cj-affiliate-mcp/badge" alt="CJ Affiliate MCP server on Glama" />
 </a>
