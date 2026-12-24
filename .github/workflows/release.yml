@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      MCP_PUBLISHER_VERSION: v1.8.24
+      MCP_PUBLISHER_VERSION: v1.8.42
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +55,7 @@ jobs:
         run: |
           npm run typecheck
           npm test
+          npm run plugin:check
 
       - name: Publish package to npm
         env:
