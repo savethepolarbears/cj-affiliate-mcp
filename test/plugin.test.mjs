@@ -27,7 +27,7 @@ test("Agent Plugins 1.0.0 manifests use the closed schemas and the package versi
   assert.equal(server.cwd, "${PLUGIN_ROOT}");
 });
 
-test("Claude Code, Codex, Antigravity, and OpenCode manifests wire the same root skills and stdio server", () => {
+test("Claude Code, Codex, Antigravity, Gemini CLI, and OpenCode manifests wire the same root skills and stdio server", () => {
   const claudeMcp = readJson(".mcp.json").mcpServers["cj-affiliate"];
   assert.deepEqual(claudeMcp.args, ["${CLAUDE_PLUGIN_ROOT}/dist/server.js"]);
 
@@ -58,6 +58,11 @@ test("Claude Code, Codex, Antigravity, and OpenCode manifests wire the same root
   const opencodeServer = opencode.mcp.servers["cj-affiliate"];
   assert.equal(opencodeServer.type, "local");
   assert.deepEqual(opencodeServer.command, ["node", "./dist/server.js"]);
+
+  const gemini = readJson("gemini-extension.json");
+  assert.equal(gemini.name, "cj-affiliate");
+  assert.equal(gemini.version, pkg.version);
+  assert.deepEqual(gemini.mcpServers["cj-affiliate"].args, ["${extensionPath}/dist/server.js"]);
 
   assert.equal(readJson(".agents/skills.json").entries[0].path, "skills");
 });

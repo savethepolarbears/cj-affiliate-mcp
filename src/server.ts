@@ -140,7 +140,11 @@ async function toolResult<T>(run: () => Promise<Record<string, unknown>>) {
 function buildServer() {
   const server = new McpServer(
     { name: "cj-affiliate-mcp", version: projectVersion() },
-    { maxToolInputElements: 250 },
+    {
+      maxToolInputElements: 250,
+      // Keep SDK diagnostics off stdout (JSON-RPC stream); discard debug and route warnings to stderr.
+      logger: { warn: (...args) => console.error(...args) },
+    },
   );
   server.registerTool("cj_get_commissions", {
     title: "Get CJ commissions",

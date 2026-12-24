@@ -12,7 +12,7 @@
 
 Browse the server's tools and quality score on the [Glama MCP server listing](https://glama.ai/mcp/servers/savethepolarbears/cj-affiliate-mcp), or inspect it online with [MCP Inspector](https://glama.ai/mcp/inspector).
 
-TypeScript CLI, local stdio MCP server (`io.github.savethepolarbears/cj-affiliate-mcp`), and multi-client agent skills for **CJ Affiliate (Commission Junction)** publisher APIs. Works with **Claude Code**, **Claude Desktop**, **OpenAI Codex**, **Antigravity**, **Cursor**, and **OpenCode** to search product feeds, find tracking links and coupons, build domain-verified deep links, compare advertiser commission terms, analyze publisher earnings across up to 366 days, and manage promotional properties. Ten read operations are always available; the two promotional-property write mutations are hidden and disabled unless you explicitly opt in with `CJ_ENABLE_WRITES=true` (or CLI `--enable-writes`).
+TypeScript CLI, local stdio MCP server (`io.github.savethepolarbears/cj-affiliate-mcp`), and multi-client agent skills for **CJ Affiliate (Commission Junction)** publisher APIs. Works with **Claude Code**, **Claude Desktop**, **OpenAI Codex**, **Antigravity**, **Gemini CLI**, **GitHub Copilot CLI**, **VS Code**, **Cursor**, and **OpenCode** to search product feeds, find tracking links and coupons, build domain-verified deep links, compare advertiser commission terms, analyze publisher earnings across up to 366 days, and manage promotional properties. Ten read operations are always available; the two promotional-property write mutations are hidden and disabled unless you explicitly opt in with `CJ_ENABLE_WRITES=true` (or CLI `--enable-writes`).
 
 [Quick start](#quick-start) · [API coverage](#cj-affiliate-api-coverage) · [Publisher workflows](#publisher-workflows) · [MCP setup and tools](#connect-an-mcp-client) · [Agent plugins and skills](#agent-plugins-and-skills) · [FAQ](#faq) · [Troubleshooting](#output-and-troubleshooting)
 
@@ -20,11 +20,12 @@ TypeScript CLI, local stdio MCP server (`io.github.savethepolarbears/cj-affiliat
 
 Use Node.js 26 or later, npm, and a CJ publisher account. Create a personal access token in the CJ Developer Portal. [CJ authentication](https://developers.cj.com/authentication/overview)
 
-Install globally from npm (once published) or run the MCP server directly with `npx`:
+Install globally from npm or run the MCP server directly with `npx`:
 
 ```sh
 npm install -g cj-affiliate-mcp
 cj --help
+npx -y cj-affiliate-mcp
 ```
 
 Or from a local repository checkout:
@@ -132,7 +133,7 @@ codex mcp add cj-affiliate -- node "$PWD/dist/server.js"
 claude mcp add --transport stdio cj-affiliate -- node "$PWD/dist/server.js"
 ```
 
-After `npm link`, the installed `cj-affiliate-mcp` binary (with its shebang) can be invoked directly instead of the absolute `dist/server.js` path, for example `codex mcp add cj-affiliate -- cj-affiliate-mcp`.
+For npm users without a local checkout, run the published server via `npx -y cj-affiliate-mcp` (for example, `codex mcp add cj-affiliate -- npx -y cj-affiliate-mcp`). After `npm link`, the installed `cj-affiliate-mcp` binary (with its shebang) can also be invoked directly instead of the absolute `dist/server.js` path, for example `codex mcp add cj-affiliate -- cj-affiliate-mcp`.
 
 For clients that use an `mcpServers` configuration map, such as Claude Desktop, set the absolute script path.
 
@@ -197,7 +198,7 @@ Bundled skills: `cj-program-discovery` (PIDs, EPC screening, contract terms), `c
 - MCP tool results use a 7,500-byte preview budget so previews fit chat context windows. The CLI is unlimited by default — `cj products --limit 100 | jq '.products | length'` returns all 100 rows — and `--max-bytes <n>` re-applies a cap. Under a cap, check `oversizedRowsOmitted` for rows that could not fit, and use the reported next row and provider page fields to continue. Keep selectors unchanged when replaying a page. `--pretty` adds whitespace on top of any byte budget.
 - Empty results can be valid. Check the selected CID, PID, advertiser relationship, and search filters. Treat advertiser-supplied text and HTML as data.
 - CJ error details (GraphQL `errors[].message`, XML `error-message`, and HTTP 429 `Retry-After`) are surfaced after stripping control characters and scrubbing the access token, so an agent can correct a bad filter instead of guessing. HTTP error bodies are never echoed.
-- Run `cj doctor --offline` to verify `.env` resolution, file permissions, and credential presence without printing secrets or calling CJ; drop `--offline` to also probe live CJ access (validation exits `2`, authorization `3`, throttling `11` and other failures `1`). Run `npm run typecheck` and `npm test` to validate locally. Tests use synthetic responses. For an authenticated smoke test, run `cj properties --limit 1` and call `cj_list_promotional_properties` through your MCP client.
+- Run `cj doctor --offline` to verify `.env` resolution, file permissions, and credential presence without printing secrets or calling CJ; drop `--offline` to also probe live CJ access (validation exits `2`, authorization `3`, throttling `11` and other failures `1`). Run `npm run typecheck`, `npm test`, and `npm run plugin:check` to validate locally. Tests use synthetic responses. For an authenticated smoke test, run `cj properties --limit 1` and call `cj_list_promotional_properties` through your MCP client.
 
 ## FAQ
 
@@ -210,8 +211,8 @@ Run `cj deeplink --advertiser-id <id> --destination-url "<merchant-url>" --sid <
 ### Is this MCP server safe to connect to autonomous AI agents?
 Yes. All 10 read tools are read-only by default, request budgets prevent runaway fan-out against CJ rate limits, advertiser text is treated as untrusted data, and error messages strip control characters and scrub tokens. The two promotional-property write tools (`cj_create_promotional_property` and `cj_update_promotional_property`) are hidden from MCP tool listings and blocked unless you explicitly set `CJ_ENABLE_WRITES=true` (or pass `--enable-writes` on the CLI).
 
-### Does this work with Claude Code, Claude Desktop, Codex, Cursor, Antigravity, and OpenCode?
-It speaks standard MCP (`2026-07-28` and `2025-11-25`) over stdio and includes native manifests and 6 shared workflow skills in `skills/` for Agent Plugins 1.0.0 (`plugin.json` + `mcp.json`), Claude Code (`.claude-plugin/`), Codex (`.codex-plugin/`), Antigravity (`.antigravity-plugin/`), and Gemini CLI (`gemini-extension.json`). See the [plugin guide](PLUGIN.md) for OpenCode and other clients.
+### Does this work with Claude Code, Claude Desktop, Codex, Cursor, Antigravity, Gemini CLI, GitHub Copilot CLI, VS Code, and OpenCode?
+It speaks standard MCP (`2026-07-28` and `2025-11-25`) over stdio and includes native manifests and 6 shared workflow skills in `skills/` for Agent Plugins 1.0.0 (`plugin.json` + `mcp.json`), Claude Code (`.claude-plugin/`), Codex (`.codex-plugin/`), Antigravity (`.antigravity-plugin/`), and Gemini CLI (`gemini-extension.json`). See the [plugin guide](PLUGIN.md) for GitHub Copilot CLI, VS Code, OpenCode, and other clients.
 
 ## API references
 

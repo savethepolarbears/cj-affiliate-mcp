@@ -14,6 +14,7 @@ cd cj-affiliate-mcp
 npm ci
 npm run typecheck
 npm test
+npm run plugin:check
 ```
 
 All tests use synthetic HTTP/GraphQL/XML fixtures and run completely offline without CJ credentials.
@@ -21,7 +22,7 @@ All tests use synthetic HTTP/GraphQL/XML fixtures and run completely offline wit
 ## Guidelines
 
 - **Read-only by default:** Never weaken the `CJ_ENABLE_WRITES=true` / `--enable-writes` write gate or log/echo `CJ_PERSONAL_ACCESS_TOKEN`.
-- **Keep manifests synchronized:** When bumping versions, update `package.json`, `server.json`, `plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, and `.antigravity-plugin/plugin.json`. `npm test` verifies manifest consistency in `test/plugin.test.mjs`.
+- **Keep manifests synchronized:** When bumping versions, update `package.json`, `server.json`, `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, and `.antigravity-plugin/plugin.json`. `npm test` and `npm run plugin:check` verify manifest consistency.
 - **Single source of truth for skills:** Edit shared skills in `skills/<skill-name>/SKILL.md` rather than duplicating skill definitions across client directories.
 - **Conventional commits:** Use `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, or `chore:` commit prefixes.
 - **No secrets or real CJ data:** Never commit `.env` files, real tokens, or live publisher commission dumps.
@@ -30,7 +31,7 @@ All tests use synthetic HTTP/GraphQL/XML fixtures and run completely offline wit
 
 1. Branch from the latest `main`.
 2. Add or update unit tests in `test/*.test.mjs`.
-3. Verify `npm run typecheck` and `npm test` pass locally.
+3. Verify `npm run typecheck`, `npm test`, and `npm run plugin:check` pass locally.
 4. Open a pull request describing what changed, why, and how you verified it.
 
 ## Security

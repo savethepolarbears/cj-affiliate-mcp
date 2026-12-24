@@ -158,6 +158,12 @@ for (const modern of [true, false]) {
       params: { ...meta, name: "cj_create_promotional_property", arguments: { name: "X", dryRun: true } } }) + "\n");
     const hidden = JSON.parse((await lines.next()).value);
     assert.ok(hidden.error || hidden.result?.isError, JSON.stringify(hidden));
+    // MCP SDK 2.6.0 (#2492): schema-invalid spec-method params return -32602 Invalid params.
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call",
+      params: { ...meta, name: 123 } }) + "\n");
+    const invalidParams = JSON.parse((await lines.next()).value);
+    assert.equal(invalidParams.id, id);
+    assert.equal(invalidParams.error?.code, -32602, JSON.stringify(invalidParams));
     if (modern) {
       const oversized = await rpc("tools/call", {
         ...meta, name: "cj_search_products", arguments: { keywords: Array(300).fill("k") },
